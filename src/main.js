@@ -13,7 +13,8 @@ function bootstrap() {
     statusEl: document.getElementById('hud-status'),
     guardsEl: document.getElementById('hud-guards'),
     rocksEl: document.getElementById('hud-rocks'),
-    alertEl: document.getElementById('hud-alert')
+    alertEl: document.getElementById('hud-alert'),
+    commsEl: document.getElementById('hud-comms')
   });
 
   game.start('level1');

@@ -1,15 +1,17 @@
-import { Constants, GUARD_STATES, GUARD_STATE_COLORS, SOUND_TYPES } from '../utils/Constants.js';
+import { Constants, GUARD_STATES, GUARD_STATE_COLORS, SOUND_TYPES, RADIO_MESSAGE_TYPES } from '../utils/Constants.js';
 import { LevelManager } from './LevelManager.js';
 import { Player } from './Player.js';
 import { Guard } from '../ai/Guard.js';
 import { Perception } from '../ai/Perception.js';
 import { SoundSystem } from '../systems/Sound.js';
+import { RadioSystem } from '../systems/Radio.js';
 
 const FPS_SAMPLE_INTERVAL = 0.25; // Seconds between HUD FPS updates
 const AUDIO_ALERT_DURATION = 2.2; // Seconds to flash "ALERT: G# heard noise!"
+const COMMS_IDLE_TEXT = 'COMMS: CHANNEL CLEAR [142.85 MHz]';
 
 /**
- * Core ShadowGrid engine loop coordinating input, simulation, perception, acoustics, rendering, and HUD updates.
+ * Core ShadowGrid engine loop coordinating input, simulation, perception, acoustics, radio, rendering, and HUD updates.
  */
 export class Game {
   /**
@@ -21,7 +23,8 @@ export class Game {
    *   statusEl?: HTMLElement|null,
    *   guardsEl?: HTMLElement|null,
    *   rocksEl?: HTMLElement|null,
-   *   alertEl?: HTMLElement|null
+   *   alertEl?: HTMLElement|null,
+   *   commsEl?: HTMLElement|null
    * }} [hudElements={}]
    */
   constructor(canvas, hudElements = {}) {
@@ -46,12 +49,14 @@ export class Game {
       statusEl: hudElements.statusEl ?? null,
       guardsEl: hudElements.guardsEl ?? null,
       rocksEl: hudElements.rocksEl ?? null,
-      alertEl: hudElements.alertEl ?? null
+      alertEl: hudElements.alertEl ?? null,
+      commsEl: hudElements.commsEl ?? null
     };
 
     this.levelManager = new LevelManager();
     this.player = new Player();
     this.soundSystem = new SoundSystem();
+    this.radioSystem = new RadioSystem();
     /** @type {Guard[]} */
     this.guards = [];
     /** @type {Array<{ startX: number, startY: number, targetX: number, targetY: number, x: number, y: number, height: number, elapsed: number, duration: number, bounced: boolean, bounceTimer: number }>} */
@@ -72,6 +77,10 @@ export class Game {
     this._audioAlertText = '';
     this._audioAlertTimer = 0;
 
+    // Tactical radio comms banner state
+    this._radioBannerText = '';
+    this._radioBannerTimer = 0;
+
     // Cached HUD strings to prevent redundant DOM writes
     this._lastCoordsText = '';
     this._lastFpsText = '';
@@ -79,13 +88,14 @@ export class Game {
     this._lastGuardsKey = '';
     this._lastRocksLeft = -1;
     this._lastAlertKey = '';
+    this._lastCommsKey = '';
 
     this._tick = this._tick.bind(this);
     this.player.setThrowHandler((aim) => this._handleRockThrow(aim));
   }
 
   /**
-   * Loads a level by built-in ID, instantiates its guards, resets acoustics, and updates HUD metadata.
+   * Loads a level by built-in ID, instantiates its guards, resets acoustics & radio, and updates HUD metadata.
    * @param {string} levelId
    */
   loadLevel(levelId) {
@@ -94,10 +104,13 @@ export class Game {
     this.grid = grid;
 
     this.soundSystem.clear();
+    this.radioSystem.clear();
     this.projectiles = [];
     this.player.resetInventory();
     this._audioAlertText = '';
     this._audioAlertTimer = 0;
+    this._radioBannerText = '';
+    this._radioBannerTimer = 0;
 
     const guardDefs = Array.isArray(level.guards) ? level.guards : [];
     this.guards = guardDefs.map((def) => new Guard(def, grid.tileSize));
@@ -112,11 +125,13 @@ export class Game {
     this._lastGuardsKey = '';
     this._lastRocksLeft = -1;
     this._lastAlertKey = '';
+    this._lastCommsKey = '';
     this._updateHudCoords();
     this._updateHudStatus();
     this._updateHudGuards();
     this._updateHudRocks();
     this._updateHudAlert();
+    this._updateHudComms();
   }
 
   /**
@@ -183,17 +198,18 @@ export class Game {
     // 1. Input
     this.player.processInput();
 
-    // 2. Update, Collision Resolution, Projectiles, Acoustics & Guard FSM
+    // 2. Update, Collision Resolution, Projectiles, Acoustics, Radio & Guard FSM
     if (this.grid) {
       this.player.update(dt, this.grid, this.soundSystem);
       this._updateProjectiles(dt);
       this.soundSystem.update(dt);
+      this.radioSystem.update(dt);
 
       for (let i = 0; i < this.guards.length; i++) {
         this.guards[i].update(dt, this.grid);
       }
 
-      // 3. Perception (visual priority, then anonymous acoustic perception)
+      // 3. Perception (visual priority, then anonymous acoustic, then radio distribution)
       this._updatePerception(timestamp);
     }
 
@@ -201,6 +217,13 @@ export class Game {
       this._audioAlertTimer = Math.max(0, this._audioAlertTimer - rawDt);
       if (this._audioAlertTimer === 0) {
         this._audioAlertText = '';
+      }
+    }
+
+    if (this._radioBannerTimer > 0) {
+      this._radioBannerTimer = Math.max(0, this._radioBannerTimer - rawDt);
+      if (this._radioBannerTimer === 0) {
+        this._radioBannerText = '';
       }
     }
 
@@ -214,6 +237,7 @@ export class Game {
     this._updateHudGuards();
     this._updateHudRocks();
     this._updateHudAlert();
+    this._updateHudComms();
 
     this._rafId = window.requestAnimationFrame(this._tick);
   }
@@ -308,9 +332,10 @@ export class Game {
       return;
     }
 
-    const { GUARD_FOV_ANGLE, GUARD_VIEW_DISTANCE, GUARD_RAY_COUNT } = Constants;
+    const { GUARD_FOV_ANGLE, GUARD_VIEW_DISTANCE, GUARD_RAY_COUNT, RADIO_MAX_RANGE } = Constants;
     const targetX = this.player.x;
     const targetY = this.player.y;
+    const outgoingMessages = [];
 
     for (let i = 0; i < this.guards.length; i++) {
       const guard = this.guards[i];
@@ -343,30 +368,61 @@ export class Game {
             y: targetY,
             timestamp
           },
-          this.grid
+          this.grid,
+          this.radioSystem
         );
-        continue;
-      }
-
-      if (guard.state === GUARD_STATES.CHASE) {
-        guard.loseVisualContact(this.grid);
       } else {
-        guard.clearVisualDetection();
+        if (guard.state === GUARD_STATES.CHASE) {
+          guard.loseVisualContact(this.grid);
+        } else {
+          guard.clearVisualDetection();
+        }
+
+        // Acoustic fallback (visual pursuit always takes precedence)
+        if (guard.state !== GUARD_STATES.CHASE) {
+          const soundEvent = this.soundSystem.checkPerception(guard.x, guard.y);
+          if (
+            soundEvent &&
+            guard.receiveAcousticDetection(soundEvent, this.grid, this.radioSystem)
+          ) {
+            this._audioAlertText = `ALERT: ${guard.id} heard noise!`;
+            this._audioAlertTimer = AUDIO_ALERT_DURATION;
+          }
+        }
       }
 
-      // Acoustic fallback (visual pursuit always takes precedence)
-      if (guard.state !== GUARD_STATES.CHASE) {
-        const soundEvent = this.soundSystem.checkPerception(guard.x, guard.y);
-        if (soundEvent && guard.receiveAcousticDetection(soundEvent, this.grid)) {
-          this._audioAlertText = `ALERT: ${guard.id} heard noise!`;
-          this._audioAlertTimer = AUDIO_ALERT_DURATION;
+      const pendingMsg = guard.consumePendingBroadcast();
+      if (pendingMsg) {
+        outgoingMessages.push({ sender: guard, message: pendingMsg });
+      }
+    }
+
+    // Distribute sanitized radio alerts to neighboring guards within RADIO_MAX_RANGE
+    for (let i = 0; i < outgoingMessages.length; i++) {
+      const { sender, message } = outgoingMessages[i];
+      const tile = this.grid.worldToGrid(message.location.x, message.location.y);
+
+      if (message.type === RADIO_MESSAGE_TYPES.VISUAL) {
+        this._radioBannerText = `COMMS: [${message.senderId}] "ALERT! Visual contact confirmed at (${tile.col}, ${tile.row})! Converging!"`;
+      } else {
+        this._radioBannerText = `COMMS: [${message.senderId}] "NOISE DETECTED: Suspicious audio near (${tile.col}, ${tile.row}). Investigating."`;
+      }
+      this._radioBannerTimer = Constants.RADIO_ALERT_DISPLAY_TIME;
+
+      for (let j = 0; j < this.guards.length; j++) {
+        const listener = this.guards[j];
+        if (listener.id === sender.id) continue;
+
+        const dist = Math.hypot(listener.x - sender.x, listener.y - sender.y);
+        if (dist <= RADIO_MAX_RANGE) {
+          listener.receiveRadioAlert(message, this.grid);
         }
       }
     }
   }
 
   /**
-   * Renders the current frame: grid -> ripples -> aim guide -> cones -> paths -> projectiles -> player -> guards.
+   * Renders the current frame: grid -> ripples -> radio waves -> aim guide -> cones -> paths -> projectiles -> player -> guards.
    * @private
    */
   _render() {
@@ -391,26 +447,29 @@ export class Game {
     // 3. Acoustic ripple rings underneath entities
     this.soundSystem.render(this.ctx);
 
-    // 4. Subtle rock throw aiming guide when hovering canvas with rocks available
+    // 4. Inter-guard tactical radio waves
+    this.radioSystem.render(this.ctx);
+
+    // 5. Subtle rock throw aiming guide when hovering canvas with rocks available
     this._renderAimGuide();
 
-    // 5. All guard vision cones underneath entity bodies
+    // 6. All guard vision cones underneath entity bodies
     for (let i = 0; i < this.guards.length; i++) {
       this.guards[i].renderVisionCone(this.ctx);
     }
 
-    // 6. Subtle A* path previews & last-known / noise markers
+    // 7. Subtle A* path previews & last-known / noise markers
     for (let i = 0; i < this.guards.length; i++) {
       this.guards[i].renderPath(this.ctx);
     }
 
-    // 7. Flying / bouncing distraction rocks
+    // 8. Flying / bouncing distraction rocks
     this._renderProjectiles();
 
-    // 8. Player entity
+    // 9. Player entity
     this.player.render(this.ctx);
 
-    // 9. Guard bodies & state badges (kept crisp on top)
+    // 10. Guard bodies, state badges, and blinking radio indicators
     for (let i = 0; i < this.guards.length; i++) {
       this.guards[i].renderBody(this.ctx);
     }
@@ -630,6 +689,25 @@ export class Game {
       this.hud.alertEl.textContent = text;
       this.hud.alertEl.classList.toggle('is-alert', active);
       this._lastAlertKey = text;
+    }
+  }
+
+  /**
+   * Updates the Tactical Radio Comms Banner in the HUD.
+   * @private
+   */
+  _updateHudComms() {
+    if (!this.hud.commsEl) {
+      return;
+    }
+
+    const active = this._radioBannerTimer > 0 && this._radioBannerText.length > 0;
+    const text = active ? this._radioBannerText : COMMS_IDLE_TEXT;
+
+    if (text !== this._lastCommsKey) {
+      this.hud.commsEl.textContent = text;
+      this.hud.commsEl.classList.toggle('is-active', active);
+      this._lastCommsKey = text;
     }
   }
 }

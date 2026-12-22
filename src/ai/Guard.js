@@ -1,4 +1,4 @@
-import { Constants, GUARD_STATES, GUARD_STATE_COLORS } from '../utils/Constants.js';
+import { Constants, GUARD_STATES, GUARD_STATE_COLORS, RADIO_MESSAGE_TYPES } from '../utils/Constants.js';
 import { normalizeAngle } from './Perception.js';
 import { StateMachine } from './StateMachine.js';
 import { Pathfinding } from '../systems/Pathfinding.js';
@@ -83,6 +83,15 @@ export class Guard {
     this.sweepElapsed = 0;
     /** @type {string|null} */
     this._lastHeardEventKey = null;
+
+    // Inter-guard radio state
+    this.radioCooldownTimer = 0;
+    this.isBroadcasting = false;
+    this.broadcastFlashTimer = 0;
+    /** @type {string|null} */
+    this._lastRadioMsgId = null;
+    /** @type {Readonly<{ id: string, senderId: string, senderName: string, type: string, location: Readonly<{ x: number, y: number }>, timestamp: number }>|null} */
+    this._pendingBroadcast = null;
 
     this.fsm = new StateMachine(GUARD_STATES.PATROL, {
       onEnter: (nextState, prevState, context) => {
@@ -259,6 +268,16 @@ export class Guard {
    * @param {import('../game/Grid.js').Grid|null} [grid=null]
    */
   update(dt, grid = null) {
+    if (this.radioCooldownTimer > 0) {
+      this.radioCooldownTimer = Math.max(0, this.radioCooldownTimer - dt);
+    }
+    if (this.broadcastFlashTimer > 0) {
+      this.broadcastFlashTimer = Math.max(0, this.broadcastFlashTimer - dt);
+      this.isBroadcasting = this.broadcastFlashTimer > 0;
+    } else {
+      this.isBroadcasting = false;
+    }
+
     this.fsm.tick(dt);
 
     switch (this.state) {
@@ -423,12 +442,49 @@ export class Guard {
   }
 
   /**
+   * Attempts to transmit a sanitized radio alert if off cooldown.
+   * @param {string} type
+   * @param {{ x: number, y: number }} location
+   * @param {import('../systems/Radio.js').RadioSystem|null} radioSystem
+   * @returns {object|null}
+   * @private
+   */
+  _tryRadioBroadcast(type, location, radioSystem) {
+    if (!radioSystem || this.radioCooldownTimer > 0) {
+      return null;
+    }
+
+    const message = radioSystem.broadcast(this, type, location);
+    if (!message) {
+      return null;
+    }
+
+    this.radioCooldownTimer = Constants.RADIO_BROADCAST_COOLDOWN;
+    this.isBroadcasting = true;
+    this.broadcastFlashTimer = 0.8;
+    this._pendingBroadcast = message;
+    return message;
+  }
+
+  /**
+   * Retrieves and clears the latest outgoing radio transmission queued by this guard.
+   * @returns {Readonly<{ id: string, senderId: string, senderName: string, type: string, location: Readonly<{ x: number, y: number }>, timestamp: number }>|null}
+   */
+  consumePendingBroadcast() {
+    const msg = this._pendingBroadcast;
+    this._pendingBroadcast = null;
+    return msg;
+  }
+
+  /**
    * Sensory input invoked strictly by the Perception system when LOS is verified.
-   * Updates lastKnownPlayerPos, recomputes A* path when needed, and transitions to CHASE.
+   * Updates lastKnownPlayerPos, recomputes A* path when needed, transitions to CHASE,
+   * and broadcasts a sanitized VISUAL_CONFIRMED radio alert if off cooldown.
    * @param {{ x: number, y: number, timestamp: number }} observation
    * @param {import('../game/Grid.js').Grid|null} [grid=null]
+   * @param {import('../systems/Radio.js').RadioSystem|null} [radioSystem=null]
    */
-  receiveVisualDetection(observation, grid = null) {
+  receiveVisualDetection(observation, grid = null, radioSystem = null) {
     const wasChasing = this.state === GUARD_STATES.CHASE;
 
     this.isAlerted = true;
@@ -452,6 +508,11 @@ export class Guard {
     }
 
     this.fsm.transition(GUARD_STATES.CHASE, { grid });
+    this._tryRadioBroadcast(
+      RADIO_MESSAGE_TYPES.VISUAL,
+      { x: observation.x, y: observation.y },
+      radioSystem
+    );
   }
 
   /**
@@ -473,9 +534,10 @@ export class Guard {
    * Receives strictly { x, y, radius, intensity, timestamp } with zero emitter identity.
    * @param {{ x: number, y: number, radius: number, intensity: number, timestamp: number }} soundEvent
    * @param {import('../game/Grid.js').Grid|null} [grid=null]
+   * @param {import('../systems/Radio.js').RadioSystem|null} [radioSystem=null]
    * @returns {boolean} True if this guard reacted to a new sound event
    */
-  receiveAcousticDetection(soundEvent, grid = null) {
+  receiveAcousticDetection(soundEvent, grid = null, radioSystem = null) {
     if (!soundEvent || this.state === GUARD_STATES.CHASE) {
       return false;
     }
@@ -503,6 +565,64 @@ export class Guard {
       this.fsm.transition(GUARD_STATES.SUSPICIOUS, { grid });
     }
 
+    // Broadcast radio alert for loud suspicious impacts (identified purely via intensity/radius)
+    const isLoudImpact =
+      soundEvent.intensity >= 0.8 || soundEvent.radius >= Constants.ROCK_IMPACT_RADIUS * 0.75;
+    if (isLoudImpact) {
+      this._tryRadioBroadcast(
+        RADIO_MESSAGE_TYPES.SOUND,
+        { x: soundEvent.x, y: soundEvent.y },
+        radioSystem
+      );
+    }
+
+    return true;
+  }
+
+  /**
+   * Handles incoming sanitized radio alerts from other guards as indirect memory evidence.
+   * Never re-broadcasts, preventing infinite radio loops.
+   * @param {Readonly<{ id: string, senderId: string, type: string, location: { x: number, y: number }, timestamp: number }>} message
+   * @param {import('../game/Grid.js').Grid|null} [grid=null]
+   * @returns {boolean} True if this guard responded as backup
+   */
+  receiveRadioAlert(message, grid = null) {
+    if (!message || !message.location || message.senderId === this.id) {
+      return false;
+    }
+
+    if (message.id && message.id === this._lastRadioMsgId) {
+      return false;
+    }
+
+    // Local visual pursuit always overrides indirect radio intel
+    if (this.state === GUARD_STATES.CHASE) {
+      return false;
+    }
+
+    if (
+      this.state !== GUARD_STATES.PATROL &&
+      this.state !== GUARD_STATES.RETURN &&
+      this.state !== GUARD_STATES.SEARCH
+    ) {
+      return false;
+    }
+
+    this._lastRadioMsgId = message.id ?? null;
+    this.lastKnownPlayerPos = {
+      x: message.location.x,
+      y: message.location.y,
+      timestamp: message.timestamp
+    };
+
+    if (grid) {
+      const targetTile = grid.worldToGrid(message.location.x, message.location.y);
+      this._buildPathToTile(targetTile.col, targetTile.row, grid);
+      this.lastObservedTile = targetTile;
+    }
+
+    this.suspiciousTimer = 0;
+    this.fsm.transition(GUARD_STATES.SUSPICIOUS, { grid });
     return true;
   }
 
@@ -691,6 +811,22 @@ export class Guard {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, badgeX + badgeW * 0.5, badgeY + badgeH * 0.5 + 0.5);
+
+    // Blinking green radio indicator ((o)) above badge while broadcasting
+    if (this.isBroadcasting) {
+      const blinkOn = Math.floor(this.broadcastFlashTimer * 10) % 2 === 0;
+      if (blinkOn) {
+        const iconY = badgeY < 16 ? badgeY + badgeH + 8 : badgeY - 7;
+        const iconX = badgeX + badgeW * 0.5;
+        ctx.font = 'bold 10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(8, 11, 16, 0.9)';
+        ctx.strokeText('((o))', iconX, iconY);
+        ctx.fillStyle = Constants.COLORS.RADIO_TEXT;
+        ctx.fillText('((o))', iconX, iconY);
+      }
+    }
+
     ctx.restore();
   }
 

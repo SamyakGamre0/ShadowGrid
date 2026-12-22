@@ -192,6 +192,52 @@ body {
   white-space: nowrap;
 }
 
+#comms-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border-frame);
+  background-color: #080D16;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  min-height: 26px;
+}
+
+.comms-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: #0EA5E9;
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+
+#comms-banner:has(.hud-comms.is-active) {
+  background-color: rgba(20, 83, 45, 0.28);
+  border-bottom-color: rgba(34, 197, 94, 0.6);
+}
+
+#comms-banner:has(.hud-comms.is-active) .comms-dot {
+  background-color: #4ADE80;
+  opacity: 1;
+  box-shadow: 0 0 8px rgba(74, 222, 128, 0.85);
+}
+
+.hud-comms {
+  color: #38BDF8;
+  opacity: 0.78;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-comms.is-active {
+  color: #4ADE80;
+  opacity: 1;
+  font-weight: 700;
+}
+
 #canvas-frame {
   position: relative;
   width: 100%;

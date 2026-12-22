@@ -29,6 +29,11 @@ export const SOUND_TYPES = Object.freeze({
   ROCK: 'ROCK'
 });
 
+export const RADIO_MESSAGE_TYPES = Object.freeze({
+  VISUAL: 'VISUAL_CONFIRMED',
+  SOUND: 'SUSPICIOUS_NOISE'
+});
+
 const COLORS = Object.freeze({
   BG: '#0B0F19',
   GRID_LINE: '#161F30',
@@ -42,6 +47,8 @@ const COLORS = Object.freeze({
   VISION_CONE_ALERT: 'rgba(239, 68, 68, 0.35)',
   SOUND_RIPPLE_FOOTSTEP: 'rgba(56, 189, 248, 0.4)',
   SOUND_RIPPLE_ROCK: 'rgba(234, 179, 8, 0.6)',
+  RADIO_WAVE: 'rgba(34, 197, 94, 0.45)',
+  RADIO_TEXT: '#4ADE80',
   STATUS_HIDDEN: '#22C55E',
   STATUS_DETECTED: '#EF4444',
   TEXT: '#94A3B8'
@@ -61,6 +68,7 @@ export const Constants = Object.freeze({
   GUARD_STATES,
   GUARD_STATE_COLORS,
   SOUND_TYPES,
+  RADIO_MESSAGE_TYPES,
   COLORS,
   PLAYER_SPEED: 160,
   PLAYER_RADIUS: 10,
@@ -70,6 +78,11 @@ export const Constants = Object.freeze({
   ROCK_IMPACT_RADIUS: 180,
   ROCK_FLIGHT_SPEED: 520,
   MAX_ROCKS: 3,
+  RADIO_BROADCAST_COOLDOWN: 4.0,
+  RADIO_WAVE_SPEED: 280,
+  RADIO_MAX_RANGE: 550,
+  RADIO_ALERT_DISPLAY_TIME: 4.0,
+  RADIO_DEDUP_WINDOW: 3.0,
   GUARD_SPEED: 70,
   GUARD_SPEED_PATROL: 70,
   GUARD_SPEED_CHASE: 120,
