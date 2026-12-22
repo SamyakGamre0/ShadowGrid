@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+    <title>ShadowGrid — Tactical Stealth AI Lab</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%23080B10'/%3E%3Crect x='2' y='2' width='28' height='28' rx='3' fill='%230B0F19' stroke='%230EA5E9' stroke-width='2'/%3E%3Cpath d='M16 4v24M4 16h24' stroke='%23161F30' stroke-width='1.5'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%2338BDF8' stroke='%23FFFFFF' stroke-width='1.5'/%3E%3Ccircle cx='16' cy='16' r='2' fill='%23080B10'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main id="game-container" aria-label="ShadowGrid Tactical Viewport">
+      <header id="hud">
+        <div class="hud-group hud-left">
+          <span class="hud-brand">SHADOWGRID</span>
+          <span class="hud-divider" aria-hidden="true">|</span>
+          <span class="hud-item">
+            <span class="hud-label">SITE</span>
+            <span id="hud-level" class="hud-value">—</span>
+          </span>
+        </div>
+
+        <div class="hud-group hud-center">
+          <span class="hud-item">
+            <span class="hud-label">POS</span>
+            <span id="hud-coords" class="hud-value hud-coords">[0, 0]</span>
+          </span>
+          <span class="hud-item">
+            <span class="hud-label">FPS</span>
+            <span id="hud-fps" class="hud-value hud-fps">--</span>
+          </span>
+        </div>
+
+        <div class="hud-group hud-right">
+          <span class="hud-hint">WASD / Arrows to move</span>
+        </div>
+      </header>
+
+      <div id="canvas-frame">
+        <canvas id="gameCanvas" width="896" height="640"></canvas>
+      </div>
+    </main>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

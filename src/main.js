@@ -1,0 +1,26 @@
+import { Game } from './game/Game.js';
+
+function bootstrap() {
+  const canvas = document.getElementById('gameCanvas');
+  if (!(canvas instanceof HTMLCanvasElement)) {
+    throw new Error('Missing #gameCanvas element in document.');
+  }
+
+  const game = new Game(canvas, {
+    levelEl: document.getElementById('hud-level'),
+    coordsEl: document.getElementById('hud-coords'),
+    fpsEl: document.getElementById('hud-fps')
+  });
+
+  game.start('level1');
+
+  window.addEventListener('beforeunload', () => {
+    game.destroy();
+  });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', bootstrap, { once: true });
+} else {
+  bootstrap();
+}
