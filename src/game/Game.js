@@ -1,16 +1,18 @@
 import { Constants } from '../utils/Constants.js';
 import { LevelManager } from './LevelManager.js';
 import { Player } from './Player.js';
+import { Guard } from '../ai/Guard.js';
+import { Perception } from '../ai/Perception.js';
 
 const FPS_SAMPLE_INTERVAL = 0.25; // Seconds between HUD FPS updates
 
 /**
- * Core ShadowGrid engine loop coordinating input, simulation, rendering, and HUD updates.
+ * Core ShadowGrid engine loop coordinating input, simulation, perception, rendering, and HUD updates.
  */
 export class Game {
   /**
    * @param {HTMLCanvasElement} canvas
-   * @param {{ levelEl?: HTMLElement|null, coordsEl?: HTMLElement|null, fpsEl?: HTMLElement|null }} [hudElements={}]
+   * @param {{ levelEl?: HTMLElement|null, coordsEl?: HTMLElement|null, fpsEl?: HTMLElement|null, statusEl?: HTMLElement|null }} [hudElements={}]
    */
   constructor(canvas, hudElements = {}) {
     if (!canvas) {
@@ -30,11 +32,14 @@ export class Game {
     this.hud = {
       levelEl: hudElements.levelEl ?? null,
       coordsEl: hudElements.coordsEl ?? null,
-      fpsEl: hudElements.fpsEl ?? null
+      fpsEl: hudElements.fpsEl ?? null,
+      statusEl: hudElements.statusEl ?? null
     };
 
     this.levelManager = new LevelManager();
     this.player = new Player();
+    /** @type {Guard[]} */
+    this.guards = [];
     this.grid = null;
     this.level = null;
 
@@ -50,12 +55,13 @@ export class Game {
     // Cached HUD strings to prevent redundant DOM writes
     this._lastCoordsText = '';
     this._lastFpsText = '';
+    this._lastStatusKey = '';
 
     this._tick = this._tick.bind(this);
   }
 
   /**
-   * Loads a level by built-in ID and updates HUD metadata.
+   * Loads a level by built-in ID, instantiates its guards, and updates HUD metadata.
    * @param {string} levelId
    */
   loadLevel(levelId) {
@@ -63,12 +69,18 @@ export class Game {
     this.level = level;
     this.grid = grid;
 
+    const guardDefs = Array.isArray(level.guards) ? level.guards : [];
+    this.guards = guardDefs.map((def) => new Guard(def, grid.tileSize));
+
     if (this.hud.levelEl) {
       this.hud.levelEl.textContent = level.name;
     }
 
+    this._updatePerception(performance.now());
     this._lastCoordsText = '';
+    this._lastStatusKey = '';
     this._updateHudCoords();
+    this._updateHudStatus();
   }
 
   /**
@@ -135,23 +147,81 @@ export class Game {
     // 1. Input
     this.player.processInput();
 
-    // 2. Update & Collision Resolution
+    // 2. Update, Collision Resolution & Guard Patrols
     if (this.grid) {
       this.player.update(dt, this.grid);
+      for (let i = 0; i < this.guards.length; i++) {
+        this.guards[i].update(dt);
+      }
+
+      // 3. Perception (No-Cheating AI Boundary: guards only receive verified observations)
+      this._updatePerception(timestamp);
     }
 
-    // 3. Render
+    // 4. Render
     this._render();
 
-    // 4. HUD update
+    // 5. HUD update
     this._updateFps(rawDt);
     this._updateHudCoords();
+    this._updateHudStatus();
 
     this._rafId = window.requestAnimationFrame(this._tick);
   }
 
   /**
-   * Renders the current frame.
+   * Computes ray-casted vision cones and dispatches visual detections when LOS is unobstructed.
+   * Guards never inspect the Player object directly.
+   * @param {number} timestamp
+   * @private
+   */
+  _updatePerception(timestamp) {
+    if (!this.grid) {
+      return;
+    }
+
+    const { GUARD_FOV_ANGLE, GUARD_VIEW_DISTANCE, GUARD_RAY_COUNT } = Constants;
+    const targetX = this.player.x;
+    const targetY = this.player.y;
+
+    for (let i = 0; i < this.guards.length; i++) {
+      const guard = this.guards[i];
+
+      guard.visionPolygon = Perception.computeVisionPolygon(
+        guard.x,
+        guard.y,
+        guard.rotation,
+        GUARD_FOV_ANGLE,
+        GUARD_VIEW_DISTANCE,
+        this.grid,
+        GUARD_RAY_COUNT
+      );
+
+      const visible = Perception.canSeeTarget(
+        guard.x,
+        guard.y,
+        guard.rotation,
+        GUARD_FOV_ANGLE,
+        GUARD_VIEW_DISTANCE,
+        targetX,
+        targetY,
+        this.grid
+      );
+
+      if (visible) {
+        guard.receiveVisualDetection({
+          x: targetX,
+          y: targetY,
+          timestamp
+        });
+      } else {
+        guard.clearVisualDetection();
+      }
+    }
+  }
+
+  /**
+   * Renders the current frame: grid -> vision cones -> guards & player.
    * @private
    */
   _render() {
@@ -159,10 +229,10 @@ export class Game {
       return;
     }
 
-    // Cached static grid & wall layer
+    // 1. Cached static grid & wall layer
     this.grid.render(this.ctx);
 
-    // Subtle highlight on the tile currently occupied by the player
+    // 2. Subtle active-tile highlight under the player
     const { col, row } = this.grid.worldToGrid(this.player.x, this.player.y);
     if (this.grid.isInBounds(col, row) && this.grid.isWalkable(col, row)) {
       const ts = this.grid.tileSize;
@@ -173,7 +243,17 @@ export class Game {
       this.ctx.strokeRect(col * ts + 0.5, row * ts + 0.5, ts - 1, ts - 1);
     }
 
-    // Player entity
+    // 3. All guard vision cones underneath entity bodies
+    for (let i = 0; i < this.guards.length; i++) {
+      this.guards[i].renderVisionCone(this.ctx);
+    }
+
+    // 4. Guards
+    for (let i = 0; i < this.guards.length; i++) {
+      this.guards[i].renderBody(this.ctx);
+    }
+
+    // 5. Player entity
     this.player.render(this.ctx);
   }
 
@@ -217,6 +297,35 @@ export class Game {
     if (text !== this._lastCoordsText) {
       this.hud.coordsEl.textContent = text;
       this._lastCoordsText = text;
+    }
+  }
+
+  /**
+   * Updates the stealth detection indicator in the HUD.
+   * @private
+   */
+  _updateHudStatus() {
+    if (!this.hud.statusEl) {
+      return;
+    }
+
+    const spotters = [];
+    for (let i = 0; i < this.guards.length; i++) {
+      if (this.guards[i].isAlerted) {
+        spotters.push(this.guards[i].id);
+      }
+    }
+
+    const isDetected = spotters.length > 0;
+    const text = isDetected
+      ? `STATUS: DETECTED [by ${spotters.join('/')}]`
+      : 'STATUS: HIDDEN';
+
+    if (text !== this._lastStatusKey) {
+      this.hud.statusEl.textContent = text;
+      this.hud.statusEl.classList.toggle('is-detected', isDetected);
+      this.hud.statusEl.classList.toggle('is-hidden', !isDetected);
+      this._lastStatusKey = text;
     }
   }
 }

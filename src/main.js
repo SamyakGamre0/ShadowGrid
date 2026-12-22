@@ -9,7 +9,8 @@ function bootstrap() {
   const game = new Game(canvas, {
     levelEl: document.getElementById('hud-level'),
     coordsEl: document.getElementById('hud-coords'),
-    fpsEl: document.getElementById('hud-fps')
+    fpsEl: document.getElementById('hud-fps'),
+    statusEl: document.getElementById('hud-status')
   });
 
   game.start('level1');

@@ -61,19 +61,19 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
+  gap: 10px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--accent-cyan);
   background: linear-gradient(180deg, #0F172A 0%, #0B111E 100%);
-  font-size: 12px;
-  letter-spacing: 0.04em;
+  font-size: 11px;
+  letter-spacing: 0.03em;
   line-height: 1.2;
 }
 
 .hud-group {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -123,6 +123,25 @@ body {
   color: #22D3EE;
   min-width: 28px;
   display: inline-block;
+}
+
+.hud-status {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 2px 8px;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.hud-status.is-hidden {
+  color: #22C55E;
+  background-color: rgba(34, 197, 94, 0.1);
+}
+
+.hud-status.is-detected {
+  color: #EF4444;
+  background-color: rgba(239, 68, 68, 0.16);
 }
 
 .hud-hint {

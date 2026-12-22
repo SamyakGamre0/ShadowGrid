@@ -25,5 +25,68 @@
     1,0,0,0,0,0,0,1,0,0,1,1,0,0,1,1,1,0,0,1,0,0,0,0,0,0,0,1,
     1,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,1,
     1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
+  ],
+  "guards": [
+    {
+      "id": "G1",
+      "name": "North Corridor Patrol",
+      "spawn": { "col": 8, "row": 1 },
+      "patrolPath": [
+        { "col": 8, "row": 1 },
+        { "col": 15, "row": 1 },
+        { "col": 15, "row": 2 },
+        { "col": 8, "row": 2 }
+      ]
+    },
+    {
+      "id": "G2",
+      "name": "Central Hall Guard",
+      "spawn": { "col": 8, "row": 7 },
+      "patrolPath": [
+        { "col": 8, "row": 7 },
+        { "col": 18, "row": 7 },
+        { "col": 13, "row": 7 },
+        { "col": 13, "row": 11 },
+        { "col": 18, "row": 11 },
+        { "col": 8, "row": 11 },
+        { "col": 13, "row": 11 },
+        { "col": 13, "row": 7 }
+      ]
+    },
+    {
+      "id": "G3",
+      "name": "East Perimeter Guard",
+      "spawn": { "col": 25, "row": 1 },
+      "patrolPath": [
+        { "col": 25, "row": 1 },
+        { "col": 25, "row": 8 },
+        { "col": 23, "row": 8 },
+        { "col": 23, "row": 11 },
+        { "col": 25, "row": 11 },
+        { "col": 25, "row": 18 },
+        { "col": 23, "row": 18 },
+        { "col": 26, "row": 18 },
+        { "col": 26, "row": 12 },
+        { "col": 23, "row": 12 },
+        { "col": 23, "row": 8 },
+        { "col": 26, "row": 8 },
+        { "col": 26, "row": 1 }
+      ]
+    },
+    {
+      "id": "G4",
+      "name": "South Depot Sentry",
+      "spawn": { "col": 2, "row": 14 },
+      "patrolPath": [
+        { "col": 2, "row": 14 },
+        { "col": 6, "row": 14 },
+        { "col": 5, "row": 14 },
+        { "col": 5, "row": 18 },
+        { "col": 6, "row": 18 },
+        { "col": 2, "row": 18 },
+        { "col": 4, "row": 18 },
+        { "col": 4, "row": 14 }
+      ]
+    }
   ]
 }

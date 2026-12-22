@@ -79,6 +79,62 @@ export class LevelManager {
         `Level "${data.id}" playerSpawn (${spawn.col}, ${spawn.row}) cannot be inside a wall.`
       );
     }
+
+    if (data.guards !== undefined) {
+      if (!Array.isArray(data.guards)) {
+        throw new Error(`Level "${data.id}" field "guards" must be an array.`);
+      }
+
+      const seenIds = new Set();
+      for (const guard of data.guards) {
+        if (!guard || typeof guard.id !== 'string' || guard.id.trim().length === 0) {
+          throw new Error(`Level "${data.id}" contains a guard missing a valid "id".`);
+        }
+        if (seenIds.has(guard.id)) {
+          throw new Error(`Level "${data.id}" contains duplicate guard id "${guard.id}".`);
+        }
+        seenIds.add(guard.id);
+
+        const gSpawn = guard.spawn;
+        if (
+          !gSpawn ||
+          !Number.isInteger(gSpawn.col) ||
+          !Number.isInteger(gSpawn.row) ||
+          gSpawn.col < 0 ||
+          gSpawn.col >= data.cols ||
+          gSpawn.row < 0 ||
+          gSpawn.row >= data.rows ||
+          data.tiles[gSpawn.row * data.cols + gSpawn.col] === Constants.TILE_TYPES.WALL
+        ) {
+          throw new Error(
+            `Level "${data.id}" guard "${guard.id}" has an invalid or blocked spawn.`
+          );
+        }
+
+        if (!Array.isArray(guard.patrolPath) || guard.patrolPath.length === 0) {
+          throw new Error(
+            `Level "${data.id}" guard "${guard.id}" requires a non-empty "patrolPath".`
+          );
+        }
+
+        for (const wp of guard.patrolPath) {
+          if (
+            !wp ||
+            !Number.isInteger(wp.col) ||
+            !Number.isInteger(wp.row) ||
+            wp.col < 0 ||
+            wp.col >= data.cols ||
+            wp.row < 0 ||
+            wp.row >= data.rows ||
+            data.tiles[wp.row * data.cols + wp.col] === Constants.TILE_TYPES.WALL
+          ) {
+            throw new Error(
+              `Level "${data.id}" guard "${guard.id}" has an invalid or blocked waypoint (${wp?.col}, ${wp?.row}).`
+            );
+          }
+        }
+      }
+    }
   }
 
   /**
