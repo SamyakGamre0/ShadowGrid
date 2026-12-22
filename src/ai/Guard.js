@@ -1,13 +1,30 @@
-import { Constants } from '../utils/Constants.js';
+import { Constants, GUARD_STATES, GUARD_STATE_COLORS } from '../utils/Constants.js';
 import { normalizeAngle } from './Perception.js';
+import { StateMachine } from './StateMachine.js';
+import { Pathfinding } from '../systems/Pathfinding.js';
 
 const WAYPOINT_REACH_DIST = 4;
-const TURN_RATE = 7.5; // Smooth rotational tracking speed
+const TURN_RATE = 8.5; // Smooth rotational tracking speed (rad/s exponent)
+const BADGE_FONT = 'bold 9px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 
 /**
- * Autonomous patrol guard entity.
+ * Converts a 6-digit hex color string to an RGB tuple string "r, g, b".
+ * @param {string} hex
+ * @returns {string}
+ */
+function hexToRgb(hex) {
+  const clean = hex.replace('#', '');
+  const num = parseInt(clean, 16);
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `${r}, ${g}, ${b}`;
+}
+
+/**
+ * Autonomous patrol guard driven by a 5-state FSM and A* grid pathfinding.
  * Strictly enforces the No-Cheating AI Boundary: never holds or reads a Player reference.
- * External perception dispatches observations via receiveVisualDetection({ x, y, timestamp }).
+ * External perception dispatches observations strictly via receiveVisualDetection({ x, y, timestamp }, grid).
  */
 export class Guard {
   /**
@@ -17,8 +34,8 @@ export class Guard {
   constructor(config, tileSize = Constants.TILE_SIZE) {
     this.id = config.id;
     this.name = config.name;
+    this.tileSize = tileSize;
     this.radius = Constants.GUARD_RADIUS;
-    this.speed = Constants.GUARD_SPEED;
     this.fovAngle = Constants.GUARD_FOV_ANGLE;
     this.viewDistance = Constants.GUARD_VIEW_DISTANCE;
 
@@ -33,10 +50,11 @@ export class Guard {
     this.vx = 0;
     this.vy = 0;
 
+    /** @type {Array<{ col: number, row: number }>} */
+    this.patrolTiles = config.patrolPath.map((wp) => ({ col: wp.col, row: wp.row }));
     /** @type {Array<{ x: number, y: number }>} */
     this.patrolPath = config.patrolPath.map(toWorld);
 
-    // Start heading toward the first waypoint away from spawn
     this.currentWaypointIndex = 0;
     if (this.patrolPath.length > 1) {
       const first = this.patrolPath[0];
@@ -54,13 +72,217 @@ export class Guard {
     this.isAlerted = false;
     /** @type {{ x: number, y: number, timestamp: number }|null} */
     this.lastKnownPlayerPos = null;
+    /** @type {{ col: number, row: number }|null} */
+    this.lastObservedTile = null;
+
+    /** @type {Array<{ x: number, y: number }>} */
+    this.activePath = [];
+    this.suspiciousTimer = 0;
+    this.searchTimer = 0;
+    this.sweepAngle = this.rotation;
+    this.sweepElapsed = 0;
+
+    this.fsm = new StateMachine(GUARD_STATES.PATROL, {
+      onEnter: (nextState, prevState, context) => {
+        this._handleEnterState(nextState, prevState, context);
+      }
+    });
+  }
+
+  /** @returns {string} */
+  get state() {
+    return this.fsm.state;
   }
 
   /**
-   * Advances patrol waypoint navigation, waypoint pause timers, and smooth heading rotation.
-   * @param {number} dt Delta time in seconds
+   * Lifecycle hook executed on every legal FSM state transition.
+   * @param {string} nextState
+   * @param {string} _prevState
+   * @param {{ grid?: import('../game/Grid.js').Grid }|null} context
+   * @private
    */
-  update(dt) {
+  _handleEnterState(nextState, _prevState, context) {
+    const grid = context?.grid ?? null;
+
+    switch (nextState) {
+      case GUARD_STATES.PATROL:
+        this.activePath = [];
+        this.lastObservedTile = null;
+        this.suspiciousTimer = 0;
+        this.searchTimer = 0;
+        this.waitTime = 0.25;
+        break;
+
+      case GUARD_STATES.CHASE:
+        this.waitTime = 0;
+        this.suspiciousTimer = 0;
+        this.searchTimer = 0;
+        break;
+
+      case GUARD_STATES.SUSPICIOUS:
+        this.suspiciousTimer = 0;
+        if (this.activePath.length === 0 && this.lastKnownPlayerPos && grid) {
+          const lastTile = grid.worldToGrid(this.lastKnownPlayerPos.x, this.lastKnownPlayerPos.y);
+          this._buildPathToTile(lastTile.col, lastTile.row, grid);
+        }
+        break;
+
+      case GUARD_STATES.SEARCH:
+        this.activePath = [];
+        this.vx = 0;
+        this.vy = 0;
+        this.searchTimer = Constants.SEARCH_DURATION;
+        this.sweepAngle = this.rotation;
+        this.sweepElapsed = 0;
+        break;
+
+      case GUARD_STATES.RETURN:
+        this.lastObservedTile = null;
+        this.searchTimer = 0;
+        this.currentWaypointIndex = this._findClosestPatrolWaypointIndex();
+        if (grid && this.patrolTiles.length > 0) {
+          const targetTile = this.patrolTiles[this.currentWaypointIndex];
+          this._buildPathToTile(targetTile.col, targetTile.row, grid);
+        }
+        break;
+    }
+  }
+
+  /**
+   * Computes an A* path from the guard's current tile to (targetCol, targetRow)
+   * and stores world-space pixel centers in this.activePath.
+   * @param {number} targetCol
+   * @param {number} targetRow
+   * @param {import('../game/Grid.js').Grid} grid
+   * @returns {boolean} True if a valid path was generated
+   * @private
+   */
+  _buildPathToTile(targetCol, targetRow, grid) {
+    const start = grid.worldToGrid(this.x, this.y);
+    const tilePath = Pathfinding.findPath(start.col, start.row, targetCol, targetRow, grid);
+    if (tilePath.length === 0) {
+      this.activePath = [];
+      return false;
+    }
+
+    // Drop the tile the guard is already standing in so motion doesn't snap backward
+    const waypoints = tilePath.length > 1 ? tilePath.slice(1) : tilePath;
+    this.activePath = Pathfinding.pathToWorldPoints(waypoints, grid.tileSize);
+    return true;
+  }
+
+  /**
+   * Returns the patrol waypoint index closest to the guard's current position.
+   * @returns {number}
+   * @private
+   */
+  _findClosestPatrolWaypointIndex() {
+    if (this.patrolPath.length === 0) {
+      return 0;
+    }
+
+    let bestIndex = 0;
+    let bestDistSq = Infinity;
+
+    for (let i = 0; i < this.patrolPath.length; i++) {
+      const wp = this.patrolPath[i];
+      const dx = wp.x - this.x;
+      const dy = wp.y - this.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        bestIndex = i;
+      }
+    }
+
+    return bestIndex;
+  }
+
+  /**
+   * Advances the guard along this.activePath at the given speed.
+   * Shifts nodes off as they are reached (within 4px).
+   * @param {number} dt Delta time in seconds
+   * @param {number} speed Pixels per second
+   * @returns {boolean} True when the entire path has been traversed
+   */
+  followPath(dt, speed) {
+    if (this.activePath.length === 0) {
+      this.vx = 0;
+      this.vy = 0;
+      return true;
+    }
+
+    let remainingMove = speed * dt;
+
+    while (this.activePath.length > 0 && remainingMove > 0) {
+      const node = this.activePath[0];
+      const dx = node.x - this.x;
+      const dy = node.y - this.y;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist <= WAYPOINT_REACH_DIST) {
+        this.activePath.shift();
+        continue;
+      }
+
+      const nx = dx / dist;
+      const ny = dy / dist;
+      this._rotateToward(Math.atan2(ny, nx), dt);
+
+      const step = Math.min(remainingMove, dist);
+      this.vx = nx * speed;
+      this.vy = ny * speed;
+      this.x += nx * step;
+      this.y += ny * step;
+      remainingMove -= step;
+
+      if (Math.hypot(node.x - this.x, node.y - this.y) <= WAYPOINT_REACH_DIST) {
+        this.activePath.shift();
+      }
+    }
+
+    if (this.activePath.length === 0) {
+      this.vx = 0;
+      this.vy = 0;
+      return true;
+    }
+
+    return false;
+  }
+
+  /**
+   * Advances FSM behavior, path following, waypoint patrolling, and rotation sweeps.
+   * @param {number} dt Delta time in seconds
+   * @param {import('../game/Grid.js').Grid|null} [grid=null]
+   */
+  update(dt, grid = null) {
+    this.fsm.tick(dt);
+
+    switch (this.state) {
+      case GUARD_STATES.PATROL:
+        this._updatePatrol(dt);
+        break;
+      case GUARD_STATES.CHASE:
+        this._updateChase(dt);
+        break;
+      case GUARD_STATES.SUSPICIOUS:
+        this._updateSuspicious(dt, grid);
+        break;
+      case GUARD_STATES.SEARCH:
+        this._updateSearch(dt, grid);
+        break;
+      case GUARD_STATES.RETURN:
+        this._updateReturn(dt, grid);
+        break;
+    }
+  }
+
+  /**
+   * Sequential waypoint patrol loop.
+   * @param {number} dt
+   * @private
+   */
+  _updatePatrol(dt) {
     if (this.patrolPath.length === 0) {
       this.vx = 0;
       this.vy = 0;
@@ -76,7 +298,6 @@ export class Guard {
       this.waitTime = Math.max(0, this.waitTime - dt);
       this.vx = 0;
       this.vy = 0;
-
       if (dist > 1e-3) {
         this._rotateToward(Math.atan2(dy, dx), dt);
       }
@@ -91,23 +312,98 @@ export class Guard {
       return;
     }
 
+    const speed = Constants.GUARD_SPEED_PATROL;
     const nx = dx / dist;
     const ny = dy / dist;
-    const targetAngle = Math.atan2(ny, nx);
-    this._rotateToward(targetAngle, dt);
+    this._rotateToward(Math.atan2(ny, nx), dt);
 
-    const step = Math.min(this.speed * dt, dist);
-    this.vx = nx * this.speed;
-    this.vy = ny * this.speed;
+    const step = Math.min(speed * dt, dist);
+    this.vx = nx * speed;
+    this.vy = ny * speed;
     this.x += nx * step;
     this.y += ny * step;
 
-    const remainingDist = Math.hypot(target.x - this.x, target.y - this.y);
-    if (remainingDist <= WAYPOINT_REACH_DIST) {
+    if (Math.hypot(target.x - this.x, target.y - this.y) <= WAYPOINT_REACH_DIST) {
       this.vx = 0;
       this.vy = 0;
       this.currentWaypointIndex = (this.currentWaypointIndex + 1) % this.patrolPath.length;
       this.waitTime = Constants.GUARD_WAIT_TIME;
+    }
+  }
+
+  /**
+   * Actively pursues along A* path toward the latest verified visual observation.
+   * @param {number} dt
+   * @private
+   */
+  _updateChase(dt) {
+    const done = this.followPath(dt, Constants.GUARD_SPEED_CHASE);
+    if (done && this.lastKnownPlayerPos) {
+      const dx = this.lastKnownPlayerPos.x - this.x;
+      const dy = this.lastKnownPlayerPos.y - this.y;
+      if (Math.hypot(dx, dy) > 1e-2) {
+        this._rotateToward(Math.atan2(dy, dx), dt);
+      }
+    }
+  }
+
+  /**
+   * Moves cautiously along the existing A* path to where LOS was last broken.
+   * Never updates target position while blind.
+   * @param {number} dt
+   * @param {import('../game/Grid.js').Grid|null} grid
+   * @private
+   */
+  _updateSuspicious(dt, grid) {
+    const arrived = this.followPath(dt, Constants.GUARD_SPEED_CAUTIOUS);
+    if (arrived) {
+      this.suspiciousTimer += dt;
+      // Transition to SEARCH once the last known location is reached
+      if (this.lastKnownPlayerPos || this.suspiciousTimer >= Constants.SUSPICIOUS_INVESTIGATE_TIMEOUT) {
+        this.fsm.transition(GUARD_STATES.SEARCH, { grid });
+      }
+    }
+  }
+
+  /**
+   * Sweeps vision cone smoothly +/- 60 degrees every 1.5s for SEARCH_DURATION seconds.
+   * @param {number} dt
+   * @param {import('../game/Grid.js').Grid|null} grid
+   * @private
+   */
+  _updateSearch(dt, grid) {
+    this.vx = 0;
+    this.vy = 0;
+    this.sweepElapsed += dt;
+    this.searchTimer -= dt;
+
+    const phase = (this.sweepElapsed / Constants.SEARCH_SWEEP_HALF_PERIOD) * Math.PI;
+    const targetAngle = this.sweepAngle + Math.sin(phase) * Constants.SEARCH_SWEEP_ANGLE;
+    this._rotateToward(targetAngle, dt);
+
+    if (this.searchTimer <= 0) {
+      this.fsm.transition(GUARD_STATES.RETURN, { grid });
+    }
+  }
+
+  /**
+   * Follows A* path cautiously back to the closest patrol waypoint, then resumes PATROL.
+   * @param {number} dt
+   * @param {import('../game/Grid.js').Grid|null} grid
+   * @private
+   */
+  _updateReturn(dt, grid) {
+    if (this.activePath.length === 0 && grid && this.patrolTiles.length > 0) {
+      const target = this.patrolPath[this.currentWaypointIndex];
+      if (Math.hypot(target.x - this.x, target.y - this.y) > WAYPOINT_REACH_DIST) {
+        const targetTile = this.patrolTiles[this.currentWaypointIndex];
+        this._buildPathToTile(targetTile.col, targetTile.row, grid);
+      }
+    }
+
+    const arrived = this.followPath(dt, Constants.GUARD_SPEED_CAUTIOUS);
+    if (arrived) {
+      this.fsm.transition(GUARD_STATES.PATROL, { grid });
     }
   }
 
@@ -125,26 +421,109 @@ export class Guard {
 
   /**
    * Sensory input invoked strictly by the Perception system when LOS is verified.
+   * Updates lastKnownPlayerPos, recomputes A* path when needed, and transitions to CHASE.
    * @param {{ x: number, y: number, timestamp: number }} observation
+   * @param {import('../game/Grid.js').Grid|null} [grid=null]
    */
-  receiveVisualDetection(observation) {
+  receiveVisualDetection(observation, grid = null) {
+    const wasChasing = this.state === GUARD_STATES.CHASE;
+
     this.isAlerted = true;
     this.lastKnownPlayerPos = {
       x: observation.x,
       y: observation.y,
       timestamp: observation.timestamp
     };
+
+    if (grid) {
+      const obsTile = grid.worldToGrid(observation.x, observation.y);
+      const tileChanged =
+        !this.lastObservedTile ||
+        this.lastObservedTile.col !== obsTile.col ||
+        this.lastObservedTile.row !== obsTile.row;
+
+      if (!wasChasing || tileChanged || this.activePath.length === 0) {
+        this._buildPathToTile(obsTile.col, obsTile.row, grid);
+        this.lastObservedTile = obsTile;
+      }
+    }
+
+    this.fsm.transition(GUARD_STATES.CHASE, { grid });
   }
 
   /**
-   * Clears the active-sight flag when the target leaves LOS or vision cone.
+   * Called when line-of-sight is broken while pursuing.
+   * Transitions from CHASE to SUSPICIOUS and preserves only the last seen coordinate.
+   * @param {import('../game/Grid.js').Grid|null} [grid=null]
+   */
+  loseVisualContact(grid = null) {
+    this.isAlerted = false;
+    if (this.state === GUARD_STATES.CHASE) {
+      this.fsm.transition(GUARD_STATES.SUSPICIOUS, { grid });
+    }
+  }
+
+  /**
+   * Clears the active-sight flag when no target is visible this frame.
    */
   clearVisualDetection() {
     this.isAlerted = false;
   }
 
   /**
-   * Renders the dynamic ray-casted vision cone with radial falloff.
+   * Renders subtle tactical A* path line and last-known marker during non-patrol states.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  renderPath(ctx) {
+    const color = GUARD_STATE_COLORS[this.state] ?? Constants.COLORS.GUARD_PATROL;
+    const rgb = hexToRgb(color);
+
+    if (
+      this.activePath.length > 0 &&
+      (this.state === GUARD_STATES.CHASE ||
+        this.state === GUARD_STATES.SUSPICIOUS ||
+        this.state === GUARD_STATES.RETURN)
+    ) {
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = `rgba(${rgb}, 0.45)`;
+      ctx.beginPath();
+      ctx.moveTo(this.x, this.y);
+      for (let i = 0; i < this.activePath.length; i++) {
+        ctx.lineTo(this.activePath[i].x, this.activePath[i].y);
+      }
+      ctx.stroke();
+
+      const dest = this.activePath[this.activePath.length - 1];
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(dest.x, dest.y, 3, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(${rgb}, 0.65)`;
+      ctx.fill();
+      ctx.restore();
+    }
+
+    if (
+      this.lastKnownPlayerPos &&
+      (this.state === GUARD_STATES.SUSPICIOUS || this.state === GUARD_STATES.SEARCH)
+    ) {
+      const { x, y } = this.lastKnownPlayerPos;
+      ctx.save();
+      ctx.strokeStyle = `rgba(${rgb}, 0.75)`;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(x - 5, y - 5);
+      ctx.lineTo(x + 5, y + 5);
+      ctx.moveTo(x + 5, y - 5);
+      ctx.lineTo(x - 5, y + 5);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Renders the dynamic ray-casted vision cone tinted by the current FSM state color.
    * @param {CanvasRenderingContext2D} ctx
    */
   renderVisionCone(ctx) {
@@ -152,10 +531,11 @@ export class Guard {
       return;
     }
 
-    const { VISION_CONE, VISION_CONE_ALERT } = Constants.COLORS;
-    const baseColor = this.isAlerted ? VISION_CONE_ALERT : VISION_CONE;
-    const innerAlpha = this.isAlerted ? 0.42 : 0.24;
-    const rgb = this.isAlerted ? '239, 68, 68' : '245, 158, 11';
+    const color = GUARD_STATE_COLORS[this.state] ?? Constants.COLORS.GUARD_PATROL;
+    const rgb = hexToRgb(color);
+    const isChase = this.state === GUARD_STATES.CHASE;
+    const innerAlpha = isChase ? 0.42 : 0.24;
+    const midAlpha = isChase ? 0.28 : 0.14;
 
     ctx.save();
     ctx.beginPath();
@@ -175,32 +555,26 @@ export class Guard {
       this.viewDistance
     );
     grad.addColorStop(0, `rgba(${rgb}, ${innerAlpha})`);
-    grad.addColorStop(0.65, baseColor);
+    grad.addColorStop(0.65, `rgba(${rgb}, ${midAlpha})`);
     grad.addColorStop(1, `rgba(${rgb}, 0.02)`);
 
     ctx.fillStyle = grad;
     ctx.fill();
 
     ctx.lineWidth = 1;
-    ctx.strokeStyle = this.isAlerted
-      ? 'rgba(239, 68, 68, 0.55)'
-      : 'rgba(245, 158, 11, 0.30)';
+    ctx.strokeStyle = `rgba(${rgb}, ${isChase ? 0.6 : 0.34})`;
     ctx.stroke();
     ctx.restore();
   }
 
   /**
-   * Renders the guard body, facing indicator pointer, and ID badge.
+   * Renders the guard body, facing pointer, and color-coded state badge pill.
    * @param {CanvasRenderingContext2D} ctx
    */
   renderBody(ctx) {
     const r = this.radius;
-    const color = this.isAlerted
-      ? Constants.COLORS.GUARD_ALERT
-      : Constants.COLORS.GUARD_PATROL;
-    const halo = this.isAlerted
-      ? 'rgba(239, 68, 68, 0.24)'
-      : 'rgba(245, 158, 11, 0.16)';
+    const color = GUARD_STATE_COLORS[this.state] ?? Constants.COLORS.GUARD_PATROL;
+    const rgb = hexToRgb(color);
 
     ctx.save();
     ctx.translate(this.x, this.y);
@@ -209,7 +583,7 @@ export class Guard {
     // Subtle outer halo
     ctx.beginPath();
     ctx.arc(0, 0, r + 3.5, 0, Math.PI * 2);
-    ctx.fillStyle = halo;
+    ctx.fillStyle = `rgba(${rgb}, ${this.state === GUARD_STATES.CHASE ? 0.28 : 0.18})`;
     ctx.fill();
 
     // Sharp directional triangle pointer
@@ -218,10 +592,10 @@ export class Guard {
     ctx.lineTo(r - 2, -5);
     ctx.lineTo(r - 2, 5);
     ctx.closePath();
-    ctx.fillStyle = this.isAlerted ? '#FCA5A5' : '#FDE68A';
+    ctx.fillStyle = '#F8FAFC';
     ctx.fill();
 
-    // Main guard body circle
+    // Main guard body circle filled with state color
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fillStyle = color;
@@ -238,25 +612,51 @@ export class Guard {
 
     ctx.restore();
 
-    // Guard ID label centered above body
+    // Tactical pill badge above guard: [G1: PATROL]
+    const label = `[${this.id}: ${this.state}]`;
     ctx.save();
-    ctx.font = 'bold 10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+    ctx.font = BADGE_FONT;
+    const textWidth = ctx.measureText(label).width;
+    const padX = 5;
+    const badgeW = textWidth + padX * 2;
+    const badgeH = 14;
+
+    let badgeX = this.x - badgeW * 0.5;
+    let badgeY = this.y - r - 20;
+
+    // Keep badge inside canvas viewport
+    if (ctx.canvas) {
+      badgeX = Math.max(2, Math.min(ctx.canvas.width - badgeW - 2, badgeX));
+      if (badgeY < 2) {
+        badgeY = this.y + r + 7;
+      }
+    }
+
+    ctx.fillStyle = 'rgba(8, 11, 16, 0.88)';
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 3);
+    } else {
+      ctx.rect(badgeX, badgeY, badgeW, badgeH);
+    }
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = color;
     ctx.textAlign = 'center';
-    ctx.textBaseline = 'bottom';
-    const labelY = this.y - r - 6;
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgba(8, 11, 16, 0.85)';
-    ctx.strokeText(this.id, this.x, labelY);
-    ctx.fillStyle = this.isAlerted ? '#FCA5A5' : '#FCD34D';
-    ctx.fillText(this.id, this.x, labelY);
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, badgeX + badgeW * 0.5, badgeY + badgeH * 0.5 + 0.5);
     ctx.restore();
   }
 
   /**
-   * Renders both vision cone and guard body.
+   * Renders path overlay, vision cone, and guard body.
    * @param {CanvasRenderingContext2D} ctx
    */
   render(ctx) {
+    this.renderPath(ctx);
     this.renderVisionCone(ctx);
     this.renderBody(ctx);
   }

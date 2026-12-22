@@ -173,6 +173,45 @@ body {
   image-rendering: crisp-edges;
 }
 
+#guard-monitor {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border-frame);
+  background: linear-gradient(180deg, #0B111E 0%, #090D16 100%);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.monitor-label {
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+}
+
+.hud-guards {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.guard-chip {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.guard-sep {
+  color: #334155;
+  user-select: none;
+}
+
 @media (max-width: 720px) {
   #hud {
     flex-wrap: wrap;

@@ -1,4 +1,4 @@
-import { Constants } from '../utils/Constants.js';
+import { Constants, GUARD_STATES, GUARD_STATE_COLORS } from '../utils/Constants.js';
 import { LevelManager } from './LevelManager.js';
 import { Player } from './Player.js';
 import { Guard } from '../ai/Guard.js';
@@ -12,7 +12,7 @@ const FPS_SAMPLE_INTERVAL = 0.25; // Seconds between HUD FPS updates
 export class Game {
   /**
    * @param {HTMLCanvasElement} canvas
-   * @param {{ levelEl?: HTMLElement|null, coordsEl?: HTMLElement|null, fpsEl?: HTMLElement|null, statusEl?: HTMLElement|null }} [hudElements={}]
+   * @param {{ levelEl?: HTMLElement|null, coordsEl?: HTMLElement|null, fpsEl?: HTMLElement|null, statusEl?: HTMLElement|null, guardsEl?: HTMLElement|null }} [hudElements={}]
    */
   constructor(canvas, hudElements = {}) {
     if (!canvas) {
@@ -33,7 +33,8 @@ export class Game {
       levelEl: hudElements.levelEl ?? null,
       coordsEl: hudElements.coordsEl ?? null,
       fpsEl: hudElements.fpsEl ?? null,
-      statusEl: hudElements.statusEl ?? null
+      statusEl: hudElements.statusEl ?? null,
+      guardsEl: hudElements.guardsEl ?? null
     };
 
     this.levelManager = new LevelManager();
@@ -56,6 +57,7 @@ export class Game {
     this._lastCoordsText = '';
     this._lastFpsText = '';
     this._lastStatusKey = '';
+    this._lastGuardsKey = '';
 
     this._tick = this._tick.bind(this);
   }
@@ -79,8 +81,10 @@ export class Game {
     this._updatePerception(performance.now());
     this._lastCoordsText = '';
     this._lastStatusKey = '';
+    this._lastGuardsKey = '';
     this._updateHudCoords();
     this._updateHudStatus();
+    this._updateHudGuards();
   }
 
   /**
@@ -147,11 +151,11 @@ export class Game {
     // 1. Input
     this.player.processInput();
 
-    // 2. Update, Collision Resolution & Guard Patrols
+    // 2. Update, Collision Resolution & Guard FSM / Pathfinding
     if (this.grid) {
       this.player.update(dt, this.grid);
       for (let i = 0; i < this.guards.length; i++) {
-        this.guards[i].update(dt);
+        this.guards[i].update(dt, this.grid);
       }
 
       // 3. Perception (No-Cheating AI Boundary: guards only receive verified observations)
@@ -165,6 +169,7 @@ export class Game {
     this._updateFps(rawDt);
     this._updateHudCoords();
     this._updateHudStatus();
+    this._updateHudGuards();
 
     this._rafId = window.requestAnimationFrame(this._tick);
   }
@@ -209,11 +214,16 @@ export class Game {
       );
 
       if (visible) {
-        guard.receiveVisualDetection({
-          x: targetX,
-          y: targetY,
-          timestamp
-        });
+        guard.receiveVisualDetection(
+          {
+            x: targetX,
+            y: targetY,
+            timestamp
+          },
+          this.grid
+        );
+      } else if (guard.state === GUARD_STATES.CHASE) {
+        guard.loseVisualContact(this.grid);
       } else {
         guard.clearVisualDetection();
       }
@@ -221,7 +231,7 @@ export class Game {
   }
 
   /**
-   * Renders the current frame: grid -> vision cones -> guards & player.
+   * Renders the current frame: grid -> vision cones -> path overlays -> guards & player.
    * @private
    */
   _render() {
@@ -248,13 +258,18 @@ export class Game {
       this.guards[i].renderVisionCone(this.ctx);
     }
 
-    // 4. Guards
+    // 4. Subtle A* path previews & last-known markers
     for (let i = 0; i < this.guards.length; i++) {
-      this.guards[i].renderBody(this.ctx);
+      this.guards[i].renderPath(this.ctx);
     }
 
     // 5. Player entity
     this.player.render(this.ctx);
+
+    // 6. Guard bodies & state badges (kept crisp on top)
+    for (let i = 0; i < this.guards.length; i++) {
+      this.guards[i].renderBody(this.ctx);
+    }
   }
 
   /**
@@ -327,6 +342,40 @@ export class Game {
       this.hud.statusEl.classList.toggle('is-hidden', !isDetected);
       this._lastStatusKey = text;
     }
+  }
+
+  /**
+   * Updates the per-guard FSM state monitor panel in the HUD.
+   * @private
+   */
+  _updateHudGuards() {
+    if (!this.hud.guardsEl) {
+      return;
+    }
+
+    const key = this.guards.map((g) => `${g.id}:${g.state}`).join('|');
+    if (key === this._lastGuardsKey) {
+      return;
+    }
+    this._lastGuardsKey = key;
+
+    const fragment = document.createDocumentFragment();
+    for (let i = 0; i < this.guards.length; i++) {
+      const guard = this.guards[i];
+      if (i > 0) {
+        const sep = document.createElement('span');
+        sep.className = 'guard-sep';
+        sep.textContent = '|';
+        fragment.appendChild(sep);
+      }
+      const chip = document.createElement('span');
+      chip.className = 'guard-chip';
+      chip.style.color = GUARD_STATE_COLORS[guard.state] ?? Constants.COLORS.TEXT;
+      chip.textContent = `${guard.id}: ${guard.state}`;
+      fragment.appendChild(chip);
+    }
+
+    this.hud.guardsEl.replaceChildren(fragment);
   }
 }
 

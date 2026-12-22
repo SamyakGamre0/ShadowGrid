@@ -10,7 +10,8 @@ function bootstrap() {
     levelEl: document.getElementById('hud-level'),
     coordsEl: document.getElementById('hud-coords'),
     fpsEl: document.getElementById('hud-fps'),
-    statusEl: document.getElementById('hud-status')
+    statusEl: document.getElementById('hud-status'),
+    guardsEl: document.getElementById('hud-guards')
   });
 
   game.start('level1');
