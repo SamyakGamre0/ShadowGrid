@@ -81,6 +81,8 @@ export class Guard {
     this.searchTimer = 0;
     this.sweepAngle = this.rotation;
     this.sweepElapsed = 0;
+    /** @type {string|null} */
+    this._lastHeardEventKey = null;
 
     this.fsm = new StateMachine(GUARD_STATES.PATROL, {
       onEnter: (nextState, prevState, context) => {
@@ -117,6 +119,7 @@ export class Guard {
         this.waitTime = 0;
         this.suspiciousTimer = 0;
         this.searchTimer = 0;
+        this._lastHeardEventKey = null;
         break;
 
       case GUARD_STATES.SUSPICIOUS:
@@ -458,9 +461,49 @@ export class Guard {
    */
   loseVisualContact(grid = null) {
     this.isAlerted = false;
+    this._lastHeardEventKey = null;
     if (this.state === GUARD_STATES.CHASE) {
       this.fsm.transition(GUARD_STATES.SUSPICIOUS, { grid });
     }
+  }
+
+  /**
+   * Sensory input invoked when an anonymous acoustic event reaches the guard's hearing radius.
+   * Ignored while actively in CHASE (visual pursuit always takes precedence).
+   * Receives strictly { x, y, radius, intensity, timestamp } with zero emitter identity.
+   * @param {{ x: number, y: number, radius: number, intensity: number, timestamp: number }} soundEvent
+   * @param {import('../game/Grid.js').Grid|null} [grid=null]
+   * @returns {boolean} True if this guard reacted to a new sound event
+   */
+  receiveAcousticDetection(soundEvent, grid = null) {
+    if (!soundEvent || this.state === GUARD_STATES.CHASE) {
+      return false;
+    }
+
+    const eventKey = `${soundEvent.timestamp}:${Math.round(soundEvent.x)}:${Math.round(soundEvent.y)}`;
+    if (eventKey === this._lastHeardEventKey) {
+      return false;
+    }
+    this._lastHeardEventKey = eventKey;
+
+    this.lastKnownPlayerPos = {
+      x: soundEvent.x,
+      y: soundEvent.y,
+      timestamp: soundEvent.timestamp
+    };
+
+    if (grid) {
+      const soundTile = grid.worldToGrid(soundEvent.x, soundEvent.y);
+      this._buildPathToTile(soundTile.col, soundTile.row, grid);
+      this.lastObservedTile = soundTile;
+    }
+
+    this.suspiciousTimer = 0;
+    if (this.state !== GUARD_STATES.SUSPICIOUS) {
+      this.fsm.transition(GUARD_STATES.SUSPICIOUS, { grid });
+    }
+
+    return true;
   }
 
   /**

@@ -1,18 +1,28 @@
-import { Constants, GUARD_STATES, GUARD_STATE_COLORS } from '../utils/Constants.js';
+import { Constants, GUARD_STATES, GUARD_STATE_COLORS, SOUND_TYPES } from '../utils/Constants.js';
 import { LevelManager } from './LevelManager.js';
 import { Player } from './Player.js';
 import { Guard } from '../ai/Guard.js';
 import { Perception } from '../ai/Perception.js';
+import { SoundSystem } from '../systems/Sound.js';
 
 const FPS_SAMPLE_INTERVAL = 0.25; // Seconds between HUD FPS updates
+const AUDIO_ALERT_DURATION = 2.2; // Seconds to flash "ALERT: G# heard noise!"
 
 /**
- * Core ShadowGrid engine loop coordinating input, simulation, perception, rendering, and HUD updates.
+ * Core ShadowGrid engine loop coordinating input, simulation, perception, acoustics, rendering, and HUD updates.
  */
 export class Game {
   /**
    * @param {HTMLCanvasElement} canvas
-   * @param {{ levelEl?: HTMLElement|null, coordsEl?: HTMLElement|null, fpsEl?: HTMLElement|null, statusEl?: HTMLElement|null, guardsEl?: HTMLElement|null }} [hudElements={}]
+   * @param {{
+   *   levelEl?: HTMLElement|null,
+   *   coordsEl?: HTMLElement|null,
+   *   fpsEl?: HTMLElement|null,
+   *   statusEl?: HTMLElement|null,
+   *   guardsEl?: HTMLElement|null,
+   *   rocksEl?: HTMLElement|null,
+   *   alertEl?: HTMLElement|null
+   * }} [hudElements={}]
    */
   constructor(canvas, hudElements = {}) {
     if (!canvas) {
@@ -34,13 +44,18 @@ export class Game {
       coordsEl: hudElements.coordsEl ?? null,
       fpsEl: hudElements.fpsEl ?? null,
       statusEl: hudElements.statusEl ?? null,
-      guardsEl: hudElements.guardsEl ?? null
+      guardsEl: hudElements.guardsEl ?? null,
+      rocksEl: hudElements.rocksEl ?? null,
+      alertEl: hudElements.alertEl ?? null
     };
 
     this.levelManager = new LevelManager();
     this.player = new Player();
+    this.soundSystem = new SoundSystem();
     /** @type {Guard[]} */
     this.guards = [];
+    /** @type {Array<{ startX: number, startY: number, targetX: number, targetY: number, x: number, y: number, height: number, elapsed: number, duration: number, bounced: boolean, bounceTimer: number }>} */
+    this.projectiles = [];
     this.grid = null;
     this.level = null;
 
@@ -53,23 +68,36 @@ export class Game {
     this._fpsFrameCount = 0;
     this._currentFps = 0;
 
+    // Acoustic HUD alert flash state
+    this._audioAlertText = '';
+    this._audioAlertTimer = 0;
+
     // Cached HUD strings to prevent redundant DOM writes
     this._lastCoordsText = '';
     this._lastFpsText = '';
     this._lastStatusKey = '';
     this._lastGuardsKey = '';
+    this._lastRocksLeft = -1;
+    this._lastAlertKey = '';
 
     this._tick = this._tick.bind(this);
+    this.player.setThrowHandler((aim) => this._handleRockThrow(aim));
   }
 
   /**
-   * Loads a level by built-in ID, instantiates its guards, and updates HUD metadata.
+   * Loads a level by built-in ID, instantiates its guards, resets acoustics, and updates HUD metadata.
    * @param {string} levelId
    */
   loadLevel(levelId) {
     const { level, grid } = this.levelManager.loadLevelById(levelId, this.player);
     this.level = level;
     this.grid = grid;
+
+    this.soundSystem.clear();
+    this.projectiles = [];
+    this.player.resetInventory();
+    this._audioAlertText = '';
+    this._audioAlertTimer = 0;
 
     const guardDefs = Array.isArray(level.guards) ? level.guards : [];
     this.guards = guardDefs.map((def) => new Guard(def, grid.tileSize));
@@ -82,9 +110,13 @@ export class Game {
     this._lastCoordsText = '';
     this._lastStatusKey = '';
     this._lastGuardsKey = '';
+    this._lastRocksLeft = -1;
+    this._lastAlertKey = '';
     this._updateHudCoords();
     this._updateHudStatus();
     this._updateHudGuards();
+    this._updateHudRocks();
+    this._updateHudAlert();
   }
 
   /**
@@ -100,7 +132,7 @@ export class Game {
       this.loadLevel(initialLevelId);
     }
 
-    this.player.bindEvents();
+    this.player.bindEvents(this.canvas);
     this._running = true;
     this._lastTimestamp = 0;
     this._fpsAccumTime = 0;
@@ -151,15 +183,25 @@ export class Game {
     // 1. Input
     this.player.processInput();
 
-    // 2. Update, Collision Resolution & Guard FSM / Pathfinding
+    // 2. Update, Collision Resolution, Projectiles, Acoustics & Guard FSM
     if (this.grid) {
-      this.player.update(dt, this.grid);
+      this.player.update(dt, this.grid, this.soundSystem);
+      this._updateProjectiles(dt);
+      this.soundSystem.update(dt);
+
       for (let i = 0; i < this.guards.length; i++) {
         this.guards[i].update(dt, this.grid);
       }
 
-      // 3. Perception (No-Cheating AI Boundary: guards only receive verified observations)
+      // 3. Perception (visual priority, then anonymous acoustic perception)
       this._updatePerception(timestamp);
+    }
+
+    if (this._audioAlertTimer > 0) {
+      this._audioAlertTimer = Math.max(0, this._audioAlertTimer - rawDt);
+      if (this._audioAlertTimer === 0) {
+        this._audioAlertText = '';
+      }
     }
 
     // 4. Render
@@ -170,12 +212,93 @@ export class Game {
     this._updateHudCoords();
     this._updateHudStatus();
     this._updateHudGuards();
+    this._updateHudRocks();
+    this._updateHudAlert();
 
     this._rafId = window.requestAnimationFrame(this._tick);
   }
 
   /**
-   * Computes ray-casted vision cones and dispatches visual detections when LOS is unobstructed.
+   * Launches a distraction rock projectile from the player toward the aimed coordinate.
+   * @param {{ x: number, y: number }|null} aim
+   * @private
+   */
+  _handleRockThrow(aim) {
+    if (!this.grid) {
+      return;
+    }
+
+    const trajectory = this.player.throwRock(this.grid, aim?.x ?? null, aim?.y ?? null);
+    if (!trajectory) {
+      return;
+    }
+
+    const dist = Math.hypot(
+      trajectory.targetX - trajectory.startX,
+      trajectory.targetY - trajectory.startY
+    );
+    const duration = Math.max(0.08, Math.min(0.45, dist / Constants.ROCK_FLIGHT_SPEED));
+
+    this.projectiles.push({
+      startX: trajectory.startX,
+      startY: trajectory.startY,
+      targetX: trajectory.targetX,
+      targetY: trajectory.targetY,
+      x: trajectory.startX,
+      y: trajectory.startY,
+      height: 0,
+      elapsed: 0,
+      duration,
+      bounced: false,
+      bounceTimer: 0
+    });
+
+    this._updateHudRocks();
+  }
+
+  /**
+   * Advances flying rock arcs and emits acoustic impact ripples on touchdown + bounce.
+   * @param {number} dt
+   * @private
+   */
+  _updateProjectiles(dt) {
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+
+      if (!p.bounced) {
+        p.elapsed += dt;
+        const t = Math.min(1, p.elapsed / p.duration);
+        p.x = p.startX + (p.targetX - p.startX) * t;
+        p.y = p.startY + (p.targetY - p.startY) * t;
+        p.height = Math.sin(t * Math.PI) * 26;
+
+        if (t >= 1) {
+          p.x = p.targetX;
+          p.y = p.targetY;
+          p.height = 0;
+          p.bounced = true;
+          p.bounceTimer = 0.22;
+          this.soundSystem.emit(
+            p.targetX,
+            p.targetY,
+            Constants.ROCK_IMPACT_RADIUS,
+            SOUND_TYPES.ROCK
+          );
+        }
+      } else {
+        p.bounceTimer -= dt;
+        const bt = 1 - Math.max(0, p.bounceTimer / 0.22);
+        p.height = Math.sin(bt * Math.PI) * 7;
+        if (p.bounceTimer <= 0) {
+          this.projectiles.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  /**
+   * Computes ray-casted vision cones, dispatches visual detections (priority),
+   * and falls back to anonymous acoustic perception for guards not in CHASE.
    * Guards never inspect the Player object directly.
    * @param {number} timestamp
    * @private
@@ -222,16 +345,28 @@ export class Game {
           },
           this.grid
         );
-      } else if (guard.state === GUARD_STATES.CHASE) {
+        continue;
+      }
+
+      if (guard.state === GUARD_STATES.CHASE) {
         guard.loseVisualContact(this.grid);
       } else {
         guard.clearVisualDetection();
+      }
+
+      // Acoustic fallback (visual pursuit always takes precedence)
+      if (guard.state !== GUARD_STATES.CHASE) {
+        const soundEvent = this.soundSystem.checkPerception(guard.x, guard.y);
+        if (soundEvent && guard.receiveAcousticDetection(soundEvent, this.grid)) {
+          this._audioAlertText = `ALERT: ${guard.id} heard noise!`;
+          this._audioAlertTimer = AUDIO_ALERT_DURATION;
+        }
       }
     }
   }
 
   /**
-   * Renders the current frame: grid -> vision cones -> path overlays -> guards & player.
+   * Renders the current frame: grid -> ripples -> aim guide -> cones -> paths -> projectiles -> player -> guards.
    * @private
    */
   _render() {
@@ -253,22 +388,100 @@ export class Game {
       this.ctx.strokeRect(col * ts + 0.5, row * ts + 0.5, ts - 1, ts - 1);
     }
 
-    // 3. All guard vision cones underneath entity bodies
+    // 3. Acoustic ripple rings underneath entities
+    this.soundSystem.render(this.ctx);
+
+    // 4. Subtle rock throw aiming guide when hovering canvas with rocks available
+    this._renderAimGuide();
+
+    // 5. All guard vision cones underneath entity bodies
     for (let i = 0; i < this.guards.length; i++) {
       this.guards[i].renderVisionCone(this.ctx);
     }
 
-    // 4. Subtle A* path previews & last-known markers
+    // 6. Subtle A* path previews & last-known / noise markers
     for (let i = 0; i < this.guards.length; i++) {
       this.guards[i].renderPath(this.ctx);
     }
 
-    // 5. Player entity
+    // 7. Flying / bouncing distraction rocks
+    this._renderProjectiles();
+
+    // 8. Player entity
     this.player.render(this.ctx);
 
-    // 6. Guard bodies & state badges (kept crisp on top)
+    // 9. Guard bodies & state badges (kept crisp on top)
     for (let i = 0; i < this.guards.length; i++) {
       this.guards[i].renderBody(this.ctx);
+    }
+  }
+
+  /**
+   * Renders a subtle tactical aim reticle and arc line when aiming a rock throw.
+   * @private
+   */
+  _renderAimGuide() {
+    if (!this.grid || !this.player.pointerPos || this.player.rocksLeft <= 0) {
+      return;
+    }
+
+    const target = this.player.computeThrowTarget(
+      this.grid,
+      this.player.pointerPos.x,
+      this.player.pointerPos.y
+    );
+
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.setLineDash([4, 6]);
+    ctx.strokeStyle = 'rgba(234, 179, 8, 0.24)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(this.player.x, this.player.y);
+    ctx.lineTo(target.x, target.y);
+    ctx.stroke();
+
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(234, 179, 8, 0.5)';
+    ctx.beginPath();
+    ctx.arc(target.x, target.y, 6, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(234, 179, 8, 0.55)';
+    ctx.beginPath();
+    ctx.arc(target.x, target.y, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /**
+   * Renders active flying distraction rocks with ground shadow and arc elevation.
+   * @private
+   */
+  _renderProjectiles() {
+    if (this.projectiles.length === 0) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i];
+      ctx.save();
+      // Ground shadow
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, 4, 2.5, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.fill();
+
+      // Rock body elevated by arc height
+      ctx.beginPath();
+      ctx.arc(p.x, p.y - p.height, 3.8, 0, Math.PI * 2);
+      ctx.fillStyle = '#FACC15';
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#0B0F19';
+      ctx.stroke();
+      ctx.restore();
     }
   }
 
@@ -376,6 +589,48 @@ export class Game {
     }
 
     this.hud.guardsEl.replaceChildren(fragment);
+  }
+
+  /**
+   * Updates the distraction rock counter: ROCKS: [o][o][o].
+   * @private
+   */
+  _updateHudRocks() {
+    if (!this.hud.rocksEl) {
+      return;
+    }
+
+    const left = this.player.rocksLeft;
+    if (left === this._lastRocksLeft) {
+      return;
+    }
+    this._lastRocksLeft = left;
+
+    let pips = '';
+    for (let i = 0; i < Constants.MAX_ROCKS; i++) {
+      pips += i < left ? '[o]' : '[·]';
+    }
+    this.hud.rocksEl.textContent = pips;
+    this.hud.rocksEl.classList.toggle('is-empty', left === 0);
+  }
+
+  /**
+   * Updates the acoustic alert indicator in the HUD.
+   * @private
+   */
+  _updateHudAlert() {
+    if (!this.hud.alertEl) {
+      return;
+    }
+
+    const active = this._audioAlertTimer > 0 && this._audioAlertText.length > 0;
+    const text = active ? this._audioAlertText : 'AUDIO: QUIET';
+
+    if (text !== this._lastAlertKey) {
+      this.hud.alertEl.textContent = text;
+      this.hud.alertEl.classList.toggle('is-alert', active);
+      this._lastAlertKey = text;
+    }
   }
 }
 

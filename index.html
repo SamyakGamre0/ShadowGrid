@@ -39,7 +39,11 @@
         </div>
 
         <div class="hud-group hud-right">
-          <span class="hud-hint">WASD / Arrows to move</span>
+          <span class="hud-item">
+            <span class="hud-label">ROCKS</span>
+            <span id="hud-rocks" class="hud-value hud-rocks">[o][o][o]</span>
+          </span>
+          <span id="hud-alert" class="hud-alert">AUDIO: QUIET</span>
         </div>
       </header>
 
@@ -48,8 +52,11 @@
       </div>
 
       <footer id="guard-monitor" aria-label="Guard State Monitor">
-        <span class="monitor-label">AI UNITS</span>
-        <div id="hud-guards" class="hud-guards">—</div>
+        <div class="monitor-left">
+          <span class="monitor-label">AI UNITS</span>
+          <div id="hud-guards" class="hud-guards">—</div>
+        </div>
+        <span class="hud-hint">[WASD / Arrows]: Move &middot; [L-CLICK / SPACE]: Throw Distraction Rock</span>
       </footer>
     </main>
 

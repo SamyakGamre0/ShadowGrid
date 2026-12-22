@@ -11,7 +11,9 @@ function bootstrap() {
     coordsEl: document.getElementById('hud-coords'),
     fpsEl: document.getElementById('hud-fps'),
     statusEl: document.getElementById('hud-status'),
-    guardsEl: document.getElementById('hud-guards')
+    guardsEl: document.getElementById('hud-guards'),
+    rocksEl: document.getElementById('hud-rocks'),
+    alertEl: document.getElementById('hud-alert')
   });
 
   game.start('level1');
