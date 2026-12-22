@@ -34,6 +34,15 @@ export const RADIO_MESSAGE_TYPES = Object.freeze({
   SOUND: 'SUSPICIOUS_NOISE'
 });
 
+export const HEATMAP_COLORS = Object.freeze([
+  Object.freeze({ threshold: 0.0, color: 'rgba(11, 15, 25, 0.0)' }),
+  Object.freeze({ threshold: 0.05, color: 'rgba(49, 46, 129, 0.25)' }),
+  Object.freeze({ threshold: 0.2, color: 'rgba(124, 58, 237, 0.45)' }),
+  Object.freeze({ threshold: 0.45, color: 'rgba(219, 39, 119, 0.60)' }),
+  Object.freeze({ threshold: 0.7, color: 'rgba(234, 88, 12, 0.75)' }),
+  Object.freeze({ threshold: 0.9, color: 'rgba(250, 204, 21, 0.85)' })
+]);
+
 const COLORS = Object.freeze({
   BG: '#0B0F19',
   GRID_LINE: '#161F30',
@@ -69,6 +78,7 @@ export const Constants = Object.freeze({
   GUARD_STATE_COLORS,
   SOUND_TYPES,
   RADIO_MESSAGE_TYPES,
+  HEATMAP_COLORS,
   COLORS,
   PLAYER_SPEED: 160,
   PLAYER_RADIUS: 10,
@@ -83,6 +93,10 @@ export const Constants = Object.freeze({
   RADIO_MAX_RANGE: 550,
   RADIO_ALERT_DISPLAY_TIME: 4.0,
   RADIO_DEDUP_WINDOW: 3.0,
+  HEATMAP_ENABLED_DEFAULT: false,
+  BELIEF_DIFFUSION_INTERVAL: 0.2,
+  BELIEF_DECAY_RATE: 0.02,
+  BELIEF_RETAIN_RATIO: 0.6,
   GUARD_SPEED: 70,
   GUARD_SPEED_PATROL: 70,
   GUARD_SPEED_CHASE: 120,

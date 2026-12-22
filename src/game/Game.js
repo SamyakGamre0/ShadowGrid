@@ -5,13 +5,17 @@ import { Guard } from '../ai/Guard.js';
 import { Perception } from '../ai/Perception.js';
 import { SoundSystem } from '../systems/Sound.js';
 import { RadioSystem } from '../systems/Radio.js';
+import { BeliefMap } from '../ai/BeliefMap.js';
+import { Heatmap } from '../ui/Heatmap.js';
 
 const FPS_SAMPLE_INTERVAL = 0.25; // Seconds between HUD FPS updates
 const AUDIO_ALERT_DURATION = 2.2; // Seconds to flash "ALERT: G# heard noise!"
+const TOAST_DURATION = 1.8; // Seconds to flash heatmap toggle notification
 const COMMS_IDLE_TEXT = 'COMMS: CHANNEL CLEAR [142.85 MHz]';
 
 /**
- * Core ShadowGrid engine loop coordinating input, simulation, perception, acoustics, radio, rendering, and HUD updates.
+ * Core ShadowGrid engine loop coordinating input, simulation, perception, acoustics,
+ * radio communication, Bayesian belief tracking, rendering, and HUD updates.
  */
 export class Game {
   /**
@@ -24,7 +28,11 @@ export class Game {
    *   guardsEl?: HTMLElement|null,
    *   rocksEl?: HTMLElement|null,
    *   alertEl?: HTMLElement|null,
-   *   commsEl?: HTMLElement|null
+   *   commsEl?: HTMLElement|null,
+   *   heatmapEl?: HTMLElement|null,
+   *   peakEl?: HTMLElement|null,
+   *   entropyEl?: HTMLElement|null,
+   *   toastEl?: HTMLElement|null
    * }} [hudElements={}]
    */
   constructor(canvas, hudElements = {}) {
@@ -50,13 +58,20 @@ export class Game {
       guardsEl: hudElements.guardsEl ?? null,
       rocksEl: hudElements.rocksEl ?? null,
       alertEl: hudElements.alertEl ?? null,
-      commsEl: hudElements.commsEl ?? null
+      commsEl: hudElements.commsEl ?? null,
+      heatmapEl: hudElements.heatmapEl ?? null,
+      peakEl: hudElements.peakEl ?? null,
+      entropyEl: hudElements.entropyEl ?? null,
+      toastEl: hudElements.toastEl ?? null
     };
 
     this.levelManager = new LevelManager();
     this.player = new Player();
     this.soundSystem = new SoundSystem();
     this.radioSystem = new RadioSystem();
+    /** @type {BeliefMap|null} */
+    this.beliefMap = null;
+    this.heatmap = new Heatmap();
     /** @type {Guard[]} */
     this.guards = [];
     /** @type {Array<{ startX: number, startY: number, targetX: number, targetY: number, x: number, y: number, height: number, elapsed: number, duration: number, bounced: boolean, bounceTimer: number }>} */
@@ -81,6 +96,10 @@ export class Game {
     this._radioBannerText = '';
     this._radioBannerTimer = 0;
 
+    // Notification toast state (e.g. heatmap toggle)
+    this._toastText = '';
+    this._toastTimer = 0;
+
     // Cached HUD strings to prevent redundant DOM writes
     this._lastCoordsText = '';
     this._lastFpsText = '';
@@ -89,13 +108,19 @@ export class Game {
     this._lastRocksLeft = -1;
     this._lastAlertKey = '';
     this._lastCommsKey = '';
+    this._lastHeatmapKey = '';
+    this._lastPeakKey = '';
+    this._lastEntropyKey = '';
+    this._lastToastKey = '';
 
     this._tick = this._tick.bind(this);
+    this._onKeyDown = this._handleKeyDown.bind(this);
+    this._keysBound = false;
     this.player.setThrowHandler((aim) => this._handleRockThrow(aim));
   }
 
   /**
-   * Loads a level by built-in ID, instantiates its guards, resets acoustics & radio, and updates HUD metadata.
+   * Loads a level by built-in ID, instantiates guards and BeliefMap, resets systems, and updates HUD.
    * @param {string} levelId
    */
   loadLevel(levelId) {
@@ -105,6 +130,7 @@ export class Game {
 
     this.soundSystem.clear();
     this.radioSystem.clear();
+    this.beliefMap = new BeliefMap(grid);
     this.projectiles = [];
     this.player.resetInventory();
     this._audioAlertText = '';
@@ -126,12 +152,32 @@ export class Game {
     this._lastRocksLeft = -1;
     this._lastAlertKey = '';
     this._lastCommsKey = '';
+    this._lastHeatmapKey = '';
+    this._lastPeakKey = '';
+    this._lastEntropyKey = '';
+    this._lastToastKey = '';
     this._updateHudCoords();
     this._updateHudStatus();
     this._updateHudGuards();
     this._updateHudRocks();
     this._updateHudAlert();
     this._updateHudComms();
+    this._updateHudBelief();
+  }
+
+  /**
+   * Handles global tactical overlay shortcuts (H toggles suspicion heatmap).
+   * @param {KeyboardEvent} event
+   * @private
+   */
+  _handleKeyDown(event) {
+    if (event.code === 'KeyH' && !event.repeat) {
+      const enabled = this.heatmap.toggle();
+      this._toastText = `HEATMAP OVERLAY: [${enabled ? 'ON' : 'OFF'}]`;
+      this._toastTimer = TOAST_DURATION;
+      this._updateHudBelief();
+      this._updateHudToast();
+    }
   }
 
   /**
@@ -148,6 +194,10 @@ export class Game {
     }
 
     this.player.bindEvents(this.canvas);
+    if (!this._keysBound && typeof window !== 'undefined') {
+      window.addEventListener('keydown', this._onKeyDown);
+      this._keysBound = true;
+    }
     this._running = true;
     this._lastTimestamp = 0;
     this._fpsAccumTime = 0;
@@ -175,6 +225,10 @@ export class Game {
   destroy() {
     this.stop();
     this.player.destroy();
+    if (this._keysBound && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this._onKeyDown);
+      this._keysBound = false;
+    }
   }
 
   /**
@@ -211,6 +265,16 @@ export class Game {
 
       // 3. Perception (visual priority, then anonymous acoustic, then radio distribution)
       this._updatePerception(timestamp);
+
+      // 4. Bayesian Belief Map diffusion & negative visual evidence sweep
+      if (this.beliefMap) {
+        const visionPolygons = this.guards.map((guard) => ({
+          x: guard.x,
+          y: guard.y,
+          polygon: guard.visionPolygon
+        }));
+        this.beliefMap.update(dt, visionPolygons);
+      }
     }
 
     if (this._audioAlertTimer > 0) {
@@ -227,10 +291,17 @@ export class Game {
       }
     }
 
-    // 4. Render
+    if (this._toastTimer > 0) {
+      this._toastTimer = Math.max(0, this._toastTimer - rawDt);
+      if (this._toastTimer === 0) {
+        this._toastText = '';
+      }
+    }
+
+    // 5. Render
     this._render();
 
-    // 5. HUD update
+    // 6. HUD update
     this._updateFps(rawDt);
     this._updateHudCoords();
     this._updateHudStatus();
@@ -238,6 +309,8 @@ export class Game {
     this._updateHudRocks();
     this._updateHudAlert();
     this._updateHudComms();
+    this._updateHudBelief();
+    this._updateHudToast();
 
     this._rafId = window.requestAnimationFrame(this._tick);
   }
@@ -374,6 +447,14 @@ export class Game {
       } else {
         if (guard.state === GUARD_STATES.CHASE) {
           guard.loseVisualContact(this.grid);
+          // Seed Bayesian belief prior strictly from last confirmed visual observation
+          if (this.beliefMap && guard.lastKnownPlayerPos) {
+            const lostTile = this.grid.worldToGrid(
+              guard.lastKnownPlayerPos.x,
+              guard.lastKnownPlayerPos.y
+            );
+            this.beliefMap.seedObservation(lostTile.col, lostTile.row, 1.0);
+          }
         } else {
           guard.clearVisualDetection();
         }
@@ -387,6 +468,12 @@ export class Game {
           ) {
             this._audioAlertText = `ALERT: ${guard.id} heard noise!`;
             this._audioAlertTimer = AUDIO_ALERT_DURATION;
+
+            if (this.beliefMap) {
+              const soundTile = this.grid.worldToGrid(soundEvent.x, soundEvent.y);
+              const boost = soundEvent.intensity >= 0.8 ? 0.85 : 0.45;
+              this.beliefMap.seedAcousticObservation(soundTile.col, soundTile.row, boost);
+            }
           }
         }
       }
@@ -433,7 +520,12 @@ export class Game {
     // 1. Cached static grid & wall layer
     this.grid.render(this.ctx);
 
-    // 2. Subtle active-tile highlight under the player
+    // 2. Bayesian suspicion heatmap overlay (toggled with H)
+    if (this.beliefMap) {
+      this.heatmap.render(this.ctx, this.beliefMap, this.grid.tileSize);
+    }
+
+    // 3. Subtle active-tile highlight under the player
     const { col, row } = this.grid.worldToGrid(this.player.x, this.player.y);
     if (this.grid.isInBounds(col, row) && this.grid.isWalkable(col, row)) {
       const ts = this.grid.tileSize;
@@ -444,32 +536,32 @@ export class Game {
       this.ctx.strokeRect(col * ts + 0.5, row * ts + 0.5, ts - 1, ts - 1);
     }
 
-    // 3. Acoustic ripple rings underneath entities
+    // 4. Acoustic ripple rings underneath entities
     this.soundSystem.render(this.ctx);
 
-    // 4. Inter-guard tactical radio waves
+    // 5. Inter-guard tactical radio waves
     this.radioSystem.render(this.ctx);
 
-    // 5. Subtle rock throw aiming guide when hovering canvas with rocks available
+    // 6. Subtle rock throw aiming guide when hovering canvas with rocks available
     this._renderAimGuide();
 
-    // 6. All guard vision cones underneath entity bodies
+    // 7. All guard vision cones underneath entity bodies
     for (let i = 0; i < this.guards.length; i++) {
       this.guards[i].renderVisionCone(this.ctx);
     }
 
-    // 7. Subtle A* path previews & last-known / noise markers
+    // 8. Subtle A* path previews & last-known / noise markers
     for (let i = 0; i < this.guards.length; i++) {
       this.guards[i].renderPath(this.ctx);
     }
 
-    // 8. Flying / bouncing distraction rocks
+    // 9. Flying / bouncing distraction rocks
     this._renderProjectiles();
 
-    // 9. Player entity
+    // 10. Player entity
     this.player.render(this.ctx);
 
-    // 10. Guard bodies, state badges, and blinking radio indicators
+    // 11. Guard bodies, state badges, and blinking radio indicators
     for (let i = 0; i < this.guards.length; i++) {
       this.guards[i].renderBody(this.ctx);
     }
@@ -708,6 +800,66 @@ export class Game {
       this.hud.commsEl.textContent = text;
       this.hud.commsEl.classList.toggle('is-active', active);
       this._lastCommsKey = text;
+    }
+  }
+
+  /**
+   * Updates Heatmap status, Peak Belief tile, and normalized Entropy telemetry in the HUD.
+   * @private
+   */
+  _updateHudBelief() {
+    if (this.hud.heatmapEl) {
+      const on = this.heatmap.visible;
+      const hmText = `[H] HEATMAP: ${on ? 'ON' : 'OFF'}`;
+      if (hmText !== this._lastHeatmapKey) {
+        this.hud.heatmapEl.textContent = hmText;
+        this.hud.heatmapEl.classList.toggle('is-on', on);
+        this._lastHeatmapKey = hmText;
+      }
+    }
+
+    if (this.hud.peakEl) {
+      const peak = this.beliefMap ? this.beliefMap.getPeakCell() : { col: -1, row: -1, probability: 0 };
+      const peakText =
+        this.beliefMap && this.beliefMap.active && peak.col >= 0
+          ? `PEAK BELIEF: (${peak.col}, ${peak.row}) [P: ${Math.max(1, Math.round(peak.probability * 100))}%]`
+          : 'PEAK BELIEF: N/A';
+
+      if (peakText !== this._lastPeakKey) {
+        this.hud.peakEl.textContent = peakText;
+        this.hud.peakEl.classList.toggle('is-active', this.beliefMap?.active ?? false);
+        this._lastPeakKey = peakText;
+      }
+    }
+
+    if (this.hud.entropyEl) {
+      const entropyText =
+        this.beliefMap && this.beliefMap.active
+          ? `ENTROPY: ${this.beliefMap.getEntropy().toFixed(2)}`
+          : 'ENTROPY: —';
+
+      if (entropyText !== this._lastEntropyKey) {
+        this.hud.entropyEl.textContent = entropyText;
+        this._lastEntropyKey = entropyText;
+      }
+    }
+  }
+
+  /**
+   * Displays brief floating overlay toast notifications (e.g. heatmap toggle).
+   * @private
+   */
+  _updateHudToast() {
+    if (!this.hud.toastEl) {
+      return;
+    }
+
+    const active = this._toastTimer > 0 && this._toastText.length > 0;
+    const key = active ? this._toastText : '';
+    if (key !== this._lastToastKey) {
+      this.hud.toastEl.textContent = key;
+      this.hud.toastEl.classList.toggle('is-visible', active);
+      this._lastToastKey = key;
     }
   }
 }

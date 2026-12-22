@@ -305,6 +305,88 @@ body {
   user-select: none;
 }
 
+.hud-toast {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-6px);
+  padding: 4px 12px;
+  border: 1px solid #22C55E;
+  background-color: rgba(8, 11, 16, 0.92);
+  color: #4ADE80;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.6);
+}
+
+.hud-toast.is-visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+#belief-telemetry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border-frame);
+  background-color: #070B12;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  flex-wrap: wrap;
+}
+
+.telemetry-metrics {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.telemetry-toggle {
+  font-weight: 700;
+  padding: 1px 6px;
+  border: 1px solid #334155;
+  color: var(--text-dim);
+  background-color: rgba(15, 23, 42, 0.7);
+  white-space: nowrap;
+}
+
+.telemetry-toggle.is-on {
+  color: #22C55E;
+  border-color: #22C55E;
+  background-color: rgba(34, 197, 94, 0.14);
+}
+
+.telemetry-peak {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.telemetry-peak.is-active {
+  color: #FACC15;
+  font-weight: 700;
+}
+
+.telemetry-entropy {
+  color: #38BDF8;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.telemetry-note {
+  color: var(--text-dim);
+  font-style: italic;
+  white-space: nowrap;
+}
+
 @media (max-width: 720px) {
   #hud {
     flex-wrap: wrap;

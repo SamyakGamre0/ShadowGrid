@@ -14,7 +14,11 @@ function bootstrap() {
     guardsEl: document.getElementById('hud-guards'),
     rocksEl: document.getElementById('hud-rocks'),
     alertEl: document.getElementById('hud-alert'),
-    commsEl: document.getElementById('hud-comms')
+    commsEl: document.getElementById('hud-comms'),
+    heatmapEl: document.getElementById('hud-heatmap'),
+    peakEl: document.getElementById('hud-peak'),
+    entropyEl: document.getElementById('hud-entropy'),
+    toastEl: document.getElementById('hud-toast')
   });
 
   game.start('level1');
