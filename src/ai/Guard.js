@@ -1,4 +1,10 @@
-import { Constants, GUARD_STATES, GUARD_STATE_COLORS, RADIO_MESSAGE_TYPES } from '../utils/Constants.js';
+import {
+  Constants,
+  GUARD_STATES,
+  GUARD_STATE_COLORS,
+  RADIO_MESSAGE_TYPES,
+  AI_MODES
+} from '../utils/Constants.js';
 import { normalizeAngle } from './Perception.js';
 import { StateMachine } from './StateMachine.js';
 import { Pathfinding } from '../systems/Pathfinding.js';
@@ -101,6 +107,10 @@ export class Guard {
     this._isEnRouteToSearch = false;
     this._sectorClearedPending = false;
 
+    // Active AI behavioral mode ('SMART' | 'SIMPLE')
+    this.aiMode = Constants.DEFAULT_AI_MODE;
+    this._simpleGiveUpTimer = 0;
+
     this.fsm = new StateMachine(GUARD_STATES.PATROL, {
       onEnter: (nextState, prevState, context) => {
         this._handleEnterState(nextState, prevState, context);
@@ -111,6 +121,31 @@ export class Guard {
   /** @returns {string} */
   get state() {
     return this.fsm.state;
+  }
+
+  /**
+   * Switches this guard between SMART (Bayesian/Radio/Acoustic/Coordinated) and SIMPLE (naive baseline) AI.
+   * @param {string} mode One of AI_MODES
+   * @param {import('../game/Grid.js').Grid|null} [grid=null]
+   */
+  setAIMode(mode, grid = null) {
+    if (mode !== AI_MODES.SMART && mode !== AI_MODES.SIMPLE) {
+      return;
+    }
+
+    this.aiMode = mode;
+    this._simpleGiveUpTimer = 0;
+
+    if (mode === AI_MODES.SIMPLE) {
+      this._clearSearchAssignment();
+      this._pendingBroadcast = null;
+      this.isBroadcasting = false;
+      this.broadcastFlashTimer = 0;
+
+      if (this.state === GUARD_STATES.SUSPICIOUS || this.state === GUARD_STATES.SEARCH) {
+        this.fsm.forceTransition(GUARD_STATES.RETURN, { grid });
+      }
+    }
   }
 
   /**
@@ -306,6 +341,17 @@ export class Guard {
 
     this.fsm.tick(dt);
 
+    // In SIMPLE mode, pause briefly after losing LOS then give up directly to RETURN
+    if (this.aiMode === AI_MODES.SIMPLE && this._simpleGiveUpTimer > 0) {
+      this.vx = 0;
+      this.vy = 0;
+      this._simpleGiveUpTimer = Math.max(0, this._simpleGiveUpTimer - dt);
+      if (this._simpleGiveUpTimer === 0 && this.state === GUARD_STATES.CHASE) {
+        this.fsm.forceTransition(GUARD_STATES.RETURN, { grid });
+      }
+      return;
+    }
+
     switch (this.state) {
       case GUARD_STATES.PATROL:
         this._updatePatrol(dt);
@@ -479,7 +525,7 @@ export class Guard {
    * @returns {boolean} True if assignment was accepted
    */
   assignSearchTarget(col, row, role, grid = null) {
-    if (this.state === GUARD_STATES.CHASE) {
+    if (this.aiMode === AI_MODES.SIMPLE || this.state === GUARD_STATES.CHASE) {
       return false;
     }
 
@@ -631,30 +677,47 @@ export class Guard {
       }
     }
 
+    this._simpleGiveUpTimer = 0;
     this.fsm.transition(GUARD_STATES.CHASE, { grid });
-    this._tryRadioBroadcast(
-      RADIO_MESSAGE_TYPES.VISUAL,
-      { x: observation.x, y: observation.y },
-      radioSystem
-    );
+
+    // SIMPLE AI does not broadcast radio alerts
+    if (this.aiMode === AI_MODES.SMART) {
+      this._tryRadioBroadcast(
+        RADIO_MESSAGE_TYPES.VISUAL,
+        { x: observation.x, y: observation.y },
+        radioSystem
+      );
+    }
   }
 
   /**
    * Called when line-of-sight is broken while pursuing.
-   * Transitions from CHASE to SUSPICIOUS and preserves only the last seen coordinate.
+   * - SMART mode: transitions to SUSPICIOUS and investigates lastKnownPlayerPos.
+   * - SIMPLE mode: gives up after a 1.0s pause and returns directly to patrol.
    * @param {import('../game/Grid.js').Grid|null} [grid=null]
    */
   loseVisualContact(grid = null) {
     this.isAlerted = false;
     this._lastHeardEventKey = null;
+
     if (this.state === GUARD_STATES.CHASE) {
+      if (this.aiMode === AI_MODES.SIMPLE) {
+        this.activePath = [];
+        this.vx = 0;
+        this.vy = 0;
+        if (this._simpleGiveUpTimer <= 0) {
+          this._simpleGiveUpTimer = Constants.SIMPLE_GIVEUP_DELAY;
+        }
+        return;
+      }
+
       this.fsm.transition(GUARD_STATES.SUSPICIOUS, { grid });
     }
   }
 
   /**
    * Sensory input invoked when an anonymous acoustic event reaches the guard's hearing radius.
-   * Ignored while actively in CHASE (visual pursuit always takes precedence).
+   * Ignored in SIMPLE AI mode and while actively in CHASE (visual pursuit takes precedence).
    * Receives strictly { x, y, radius, intensity, timestamp } with zero emitter identity.
    * @param {{ x: number, y: number, radius: number, intensity: number, timestamp: number }} soundEvent
    * @param {import('../game/Grid.js').Grid|null} [grid=null]
@@ -662,7 +725,7 @@ export class Guard {
    * @returns {boolean} True if this guard reacted to a new sound event
    */
   receiveAcousticDetection(soundEvent, grid = null, radioSystem = null) {
-    if (!soundEvent || this.state === GUARD_STATES.CHASE) {
+    if (this.aiMode === AI_MODES.SIMPLE || !soundEvent || this.state === GUARD_STATES.CHASE) {
       return false;
     }
 
@@ -711,7 +774,7 @@ export class Guard {
    * @returns {boolean} True if this guard responded as backup
    */
   receiveRadioAlert(message, grid = null) {
-    if (!message || !message.location || message.senderId === this.id) {
+    if (this.aiMode === AI_MODES.SIMPLE || !message || !message.location || message.senderId === this.id) {
       return false;
     }
 

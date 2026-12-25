@@ -1,4 +1,11 @@
-import { Constants, GUARD_STATES, GUARD_STATE_COLORS, SOUND_TYPES, RADIO_MESSAGE_TYPES } from '../utils/Constants.js';
+import {
+  Constants,
+  GUARD_STATES,
+  GUARD_STATE_COLORS,
+  SOUND_TYPES,
+  RADIO_MESSAGE_TYPES,
+  AI_MODES
+} from '../utils/Constants.js';
 import { LevelManager } from './LevelManager.js';
 import { Player } from './Player.js';
 import { Guard } from '../ai/Guard.js';
@@ -7,6 +14,7 @@ import { SoundSystem } from '../systems/Sound.js';
 import { RadioSystem } from '../systems/Radio.js';
 import { BeliefMap } from '../ai/BeliefMap.js';
 import { Coordinator } from '../ai/Coordinator.js';
+import { ExperimentLogger } from '../systems/ExperimentLogger.js';
 import { Heatmap } from '../ui/Heatmap.js';
 
 const FPS_SAMPLE_INTERVAL = 0.25; // Seconds between HUD FPS updates
@@ -66,7 +74,19 @@ export class Game {
       peakEl: hudElements.peakEl ?? null,
       entropyEl: hudElements.entropyEl ?? null,
       toastEl: hudElements.toastEl ?? null,
-      coordEl: hudElements.coordEl ?? null
+      coordEl: hudElements.coordEl ?? null,
+      modeBtn: hudElements.modeBtn ?? null,
+      roundEl: hudElements.roundEl ?? null,
+      statsBtn: hudElements.statsBtn ?? null,
+      roundModal: hudElements.roundModal ?? null,
+      roundTitle: hudElements.roundTitle ?? null,
+      roundMeta: hudElements.roundMeta ?? null,
+      nextRoundBtn: hudElements.nextRoundBtn ?? null,
+      statsModal: hudElements.statsModal ?? null,
+      statsTotal: hudElements.statsTotal ?? null,
+      statsBody: hudElements.statsBody ?? null,
+      exportCsvBtn: hudElements.exportCsvBtn ?? null,
+      closeStatsBtn: hudElements.closeStatsBtn ?? null
     };
 
     this.levelManager = new LevelManager();
@@ -74,6 +94,7 @@ export class Game {
     this.soundSystem = new SoundSystem();
     this.radioSystem = new RadioSystem();
     this.coordinator = new Coordinator();
+    this.experimentLogger = new ExperimentLogger();
     /** @type {BeliefMap|null} */
     this.beliefMap = null;
     this.heatmap = new Heatmap();
@@ -83,6 +104,16 @@ export class Game {
     this.projectiles = [];
     this.grid = null;
     this.level = null;
+
+    // Comparison mode & round state
+    this.currentAIMode = Constants.DEFAULT_AI_MODE;
+    this.roundNumber = 1;
+    this.roundOver = false;
+    /** @type {'CAUGHT'|'ESCAPED'|null} */
+    this.roundOutcome = null;
+    /** @type {string|null} */
+    this.caughtByGuardId = null;
+    this.statsModalOpen = false;
 
     this._running = false;
     this._rafId = null;
@@ -101,7 +132,7 @@ export class Game {
     this._radioBannerText = '';
     this._radioBannerTimer = 0;
 
-    // Notification toast state (e.g. heatmap toggle)
+    // Notification toast state (e.g. heatmap / mode toggle)
     this._toastText = '';
     this._toastTimer = 0;
 
@@ -118,10 +149,21 @@ export class Game {
     this._lastEntropyKey = '';
     this._lastToastKey = '';
     this._lastCoordKey = '';
+    this._lastModeKey = '';
+    this._lastRoundKey = '';
 
     this._tick = this._tick.bind(this);
     this._onKeyDown = this._handleKeyDown.bind(this);
+    this._onModeClick = () => this.toggleAIMode();
+    this._onStatsClick = () => this.toggleStatsModal();
+    this._onCloseStatsClick = () => this.toggleStatsModal(false);
+    this._onExportCsvClick = () => {
+      this.experimentLogger.exportCSV();
+      this._showToast('EXPORTED: shadowgrid_experiment_data.csv');
+    };
+    this._onNextRoundClick = () => this.nextRound();
     this._keysBound = false;
+    this._uiBound = false;
     this.player.setThrowHandler((aim) => this._handleRockThrow(aim));
   }
 
@@ -130,6 +172,7 @@ export class Game {
    * @param {string} levelId
    */
   loadLevel(levelId) {
+    this._activeLevelId = levelId;
     const { level, grid } = this.levelManager.loadLevelById(levelId, this.player);
     this.level = level;
     this.grid = grid;
@@ -140,19 +183,36 @@ export class Game {
     this.beliefMap = new BeliefMap(grid);
     this.projectiles = [];
     this.player.resetInventory();
+    this.roundOver = false;
+    this.roundOutcome = null;
+    this.caughtByGuardId = null;
     this._audioAlertText = '';
     this._audioAlertTimer = 0;
     this._radioBannerText = '';
     this._radioBannerTimer = 0;
 
     const guardDefs = Array.isArray(level.guards) ? level.guards : [];
-    this.guards = guardDefs.map((def) => new Guard(def, grid.tileSize));
+    this.guards = guardDefs.map((def) => {
+      const g = new Guard(def, grid.tileSize);
+      g.setAIMode(this.currentAIMode, grid);
+      return g;
+    });
 
     if (this.hud.levelEl) {
       this.hud.levelEl.textContent = level.name;
     }
 
+    this.experimentLogger.startRound();
     this._updatePerception(performance.now());
+    this._resetHudCache();
+    this._syncAllHud();
+  }
+
+  /**
+   * Clears cached HUD keys so all readouts refresh cleanly.
+   * @private
+   */
+  _resetHudCache() {
     this._lastCoordsText = '';
     this._lastStatusKey = '';
     this._lastGuardsKey = '';
@@ -164,6 +224,15 @@ export class Game {
     this._lastEntropyKey = '';
     this._lastToastKey = '';
     this._lastCoordKey = '';
+    this._lastModeKey = '';
+    this._lastRoundKey = '';
+  }
+
+  /**
+   * Refreshes all HUD panels in one call.
+   * @private
+   */
+  _syncAllHud() {
     this._updateHudCoords();
     this._updateHudStatus();
     this._updateHudGuards();
@@ -172,20 +241,150 @@ export class Game {
     this._updateHudComms();
     this._updateHudBelief();
     this._updateHudCoord();
+    this._updateHudMode();
+    this._updateHudRound();
+    this._updateRoundModal();
+    this._updateStatsModal();
   }
 
   /**
-   * Handles global tactical overlay shortcuts (H toggles suspicion heatmap).
+   * Shows a brief floating tactical toast message.
+   * @param {string} message
+   * @private
+   */
+  _showToast(message) {
+    this._toastText = message;
+    this._toastTimer = TOAST_DURATION;
+    this._updateHudToast();
+  }
+
+  /**
+   * Switches active AI mode between SMART and SIMPLE and updates all guards immediately.
+   * @param {string} mode
+   */
+  setAIMode(mode) {
+    if (mode !== AI_MODES.SMART && mode !== AI_MODES.SIMPLE) {
+      return;
+    }
+
+    this.currentAIMode = mode;
+    for (let i = 0; i < this.guards.length; i++) {
+      this.guards[i].setAIMode(mode, this.grid);
+    }
+
+    if (mode === AI_MODES.SIMPLE) {
+      this.coordinator.clear();
+      this.beliefMap?.reset();
+      this.soundSystem.clear();
+      this.radioSystem.clear();
+      this._audioAlertText = '';
+      this._audioAlertTimer = 0;
+      this._radioBannerText = '';
+      this._radioBannerTimer = 0;
+    }
+
+    this._showToast(
+      mode === AI_MODES.SMART ? 'AI MODE: SMART (ADVANCED)' : 'AI MODE: SIMPLE (NAIVE)'
+    );
+    this._syncAllHud();
+  }
+
+  /**
+   * Toggles between SMART and SIMPLE AI modes.
+   * @returns {string} New active mode
+   */
+  toggleAIMode() {
+    const next = this.currentAIMode === AI_MODES.SMART ? AI_MODES.SIMPLE : AI_MODES.SMART;
+    this.setAIMode(next);
+    return next;
+  }
+
+  /**
+   * Toggles the Experiment Telemetry Stats modal overlay.
+   * @param {boolean} [forceState]
+   * @returns {boolean} New modal open state
+   */
+  toggleStatsModal(forceState) {
+    this.statsModalOpen = typeof forceState === 'boolean' ? forceState : !this.statsModalOpen;
+    if (this.statsModalOpen) {
+      this.player.keys.clear();
+    }
+    this._updateStatsModal();
+    return this.statsModalOpen;
+  }
+
+  /**
+   * Ends the current round, logs telemetry, and displays the Round Over dialog.
+   * @param {'CAUGHT'|'ESCAPED'} outcome
+   * @param {string|null} guardId
+   * @private
+   */
+  _triggerRoundOver(outcome, guardId = null) {
+    if (this.roundOver) {
+      return;
+    }
+
+    this.roundOver = true;
+    this.roundOutcome = outcome;
+    this.caughtByGuardId = guardId;
+    this.player.keys.clear();
+    this.player.vx = 0;
+    this.player.vy = 0;
+
+    this._lastRoundEntry = this.experimentLogger.endRound(outcome, this.currentAIMode);
+    this._updateRoundModal();
+    if (this.statsModalOpen) {
+      this._updateStatsModal();
+    }
+  }
+
+  /**
+   * Advances to the next round, resetting player, guards, belief, acoustics, and radio.
+   */
+  nextRound() {
+    if (!this._activeLevelId) {
+      return;
+    }
+    this.roundNumber += 1;
+    this._lastRoundEntry = null;
+    this.loadLevel(this._activeLevelId);
+  }
+
+  /**
+   * Handles global tactical overlay & comparison mode shortcuts.
    * @param {KeyboardEvent} event
    * @private
    */
   _handleKeyDown(event) {
-    if (event.code === 'KeyH' && !event.repeat) {
+    if (event.repeat) {
+      return;
+    }
+
+    if (event.code === 'KeyH') {
       const enabled = this.heatmap.toggle();
-      this._toastText = `HEATMAP OVERLAY: [${enabled ? 'ON' : 'OFF'}]`;
-      this._toastTimer = TOAST_DURATION;
+      this._showToast(`HEATMAP OVERLAY: [${enabled ? 'ON' : 'OFF'}]`);
       this._updateHudBelief();
-      this._updateHudToast();
+      return;
+    }
+
+    if (event.code === 'KeyM') {
+      this.toggleAIMode();
+      return;
+    }
+
+    if (event.code === 'KeyT') {
+      this.toggleStatsModal();
+      return;
+    }
+
+    if (event.code === 'Escape' && this.statsModalOpen) {
+      this.toggleStatsModal(false);
+      return;
+    }
+
+    if (event.code === 'Space' && this.roundOver && !this.statsModalOpen) {
+      event.preventDefault();
+      this.nextRound();
     }
   }
 
@@ -207,6 +406,16 @@ export class Game {
       window.addEventListener('keydown', this._onKeyDown);
       this._keysBound = true;
     }
+
+    if (!this._uiBound) {
+      this.hud.modeBtn?.addEventListener('click', this._onModeClick);
+      this.hud.statsBtn?.addEventListener('click', this._onStatsClick);
+      this.hud.closeStatsBtn?.addEventListener('click', this._onCloseStatsClick);
+      this.hud.exportCsvBtn?.addEventListener('click', this._onExportCsvClick);
+      this.hud.nextRoundBtn?.addEventListener('click', this._onNextRoundClick);
+      this._uiBound = true;
+    }
+
     this._running = true;
     this._lastTimestamp = 0;
     this._fpsAccumTime = 0;
@@ -238,6 +447,14 @@ export class Game {
       window.removeEventListener('keydown', this._onKeyDown);
       this._keysBound = false;
     }
+    if (this._uiBound) {
+      this.hud.modeBtn?.removeEventListener('click', this._onModeClick);
+      this.hud.statsBtn?.removeEventListener('click', this._onStatsClick);
+      this.hud.closeStatsBtn?.removeEventListener('click', this._onCloseStatsClick);
+      this.hud.exportCsvBtn?.removeEventListener('click', this._onExportCsvClick);
+      this.hud.nextRoundBtn?.removeEventListener('click', this._onNextRoundClick);
+      this._uiBound = false;
+    }
   }
 
   /**
@@ -257,48 +474,54 @@ export class Game {
     const rawDt = Math.max(0, (timestamp - this._lastTimestamp) / 1000);
     this._lastTimestamp = timestamp;
     const dt = Math.min(rawDt, Constants.MAX_DT);
+    const isPaused = this.roundOver || this.statsModalOpen;
+    const isSmart = this.currentAIMode === AI_MODES.SMART;
 
-    // 1. Input
-    this.player.processInput();
+    if (!isPaused) {
+      // 1. Input
+      this.player.processInput();
 
-    // 2. Update, Collision Resolution, Projectiles, Acoustics, Radio & Guard FSM
-    if (this.grid) {
-      this.player.update(dt, this.grid, this.soundSystem);
-      this._updateProjectiles(dt);
-      this.soundSystem.update(dt);
-      this.radioSystem.update(dt);
+      // 2. Update, Collision Resolution, Projectiles, Acoustics, Radio & Guard FSM
+      if (this.grid) {
+        this.player.update(dt, this.grid, isSmart ? this.soundSystem : null);
+        this._updateProjectiles(dt);
+        this.soundSystem.update(dt);
+        this.radioSystem.update(dt);
 
-      for (let i = 0; i < this.guards.length; i++) {
-        const guard = this.guards[i];
-        guard.update(dt, this.grid);
+        for (let i = 0; i < this.guards.length; i++) {
+          const guard = this.guards[i];
+          guard.update(dt, this.grid);
 
-        if (guard.consumeSectorCleared()) {
-          const reassigned =
-            this.beliefMap &&
-            this.coordinator.requestNextSector(guard, this.guards, this.beliefMap, this.grid);
-          if (!reassigned) {
-            this.coordinator.releaseAssignment(guard.id);
-            guard.finishSearch(this.grid);
+          if (isSmart && guard.consumeSectorCleared()) {
+            const reassigned =
+              this.beliefMap &&
+              this.coordinator.requestNextSector(guard, this.guards, this.beliefMap, this.grid);
+            if (!reassigned) {
+              this.coordinator.releaseAssignment(guard.id);
+              guard.finishSearch(this.grid);
+            }
           }
         }
-      }
 
-      // 3. Perception (visual priority, then anonymous acoustic, then radio distribution)
-      this._updatePerception(timestamp);
+        // 3. Perception (visual priority, then anonymous acoustic/radio in SMART mode)
+        this._updatePerception(timestamp);
 
-      // 4. Bayesian Belief Map diffusion & negative visual evidence sweep
-      if (this.beliefMap) {
-        const visionPolygons = this.guards.map((guard) => ({
-          x: guard.x,
-          y: guard.y,
-          polygon: guard.visionPolygon
-        }));
-        this.beliefMap.update(dt, visionPolygons);
+        // 4. Bayesian Belief Map & Coordination (SMART mode only)
+        if (isSmart && this.beliefMap) {
+          const visionPolygons = this.guards.map((guard) => ({
+            x: guard.x,
+            y: guard.y,
+            polygon: guard.visionPolygon
+          }));
+          this.beliefMap.update(dt, visionPolygons);
 
-        // 5. Periodic multi-guard tactical sector coordination (every 1.0s)
-        if (this.coordinator.tick(dt)) {
-          this.coordinator.assignSearchRoles(this.guards, this.beliefMap, this.grid);
+          if (this.coordinator.tick(dt)) {
+            this.coordinator.assignSearchRoles(this.guards, this.beliefMap, this.grid);
+          }
         }
+
+        // 5. Win / Loss round conditions
+        this._checkRoundConditions();
       }
     }
 
@@ -342,12 +565,37 @@ export class Game {
   }
 
   /**
+   * Checks CAUGHT (guard collision) and ESCAPED (extraction tile) conditions.
+   * @private
+   */
+  _checkRoundConditions() {
+    if (this.roundOver || !this.grid) {
+      return;
+    }
+
+    const catchDist = this.player.radius + Constants.GUARD_RADIUS;
+    for (let i = 0; i < this.guards.length; i++) {
+      const guard = this.guards[i];
+      if (Math.hypot(this.player.x - guard.x, this.player.y - guard.y) < catchDist) {
+        this._triggerRoundOver('CAUGHT', guard.id);
+        return;
+      }
+    }
+
+    const playerTile = this.grid.worldToGrid(this.player.x, this.player.y);
+    const goal = Constants.EXTRACTION_TILE;
+    if (playerTile.col === goal.col && playerTile.row === goal.row) {
+      this._triggerRoundOver('ESCAPED', null);
+    }
+  }
+
+  /**
    * Launches a distraction rock projectile from the player toward the aimed coordinate.
    * @param {{ x: number, y: number }|null} aim
    * @private
    */
   _handleRockThrow(aim) {
-    if (!this.grid) {
+    if (!this.grid || this.roundOver || this.statsModalOpen) {
       return;
     }
 
@@ -355,6 +603,8 @@ export class Game {
     if (!trajectory) {
       return;
     }
+
+    this.experimentLogger.recordRockUsed();
 
     const dist = Math.hypot(
       trajectory.targetX - trajectory.startX,
@@ -432,6 +682,7 @@ export class Game {
     }
 
     const { GUARD_FOV_ANGLE, GUARD_VIEW_DISTANCE, GUARD_RAY_COUNT, RADIO_MAX_RANGE } = Constants;
+    const isSmart = this.currentAIMode === AI_MODES.SMART;
     const targetX = this.player.x;
     const targetY = this.player.y;
     const outgoingMessages = [];
@@ -462,7 +713,9 @@ export class Game {
       );
 
       if (visible) {
-        this.coordinator.releaseAssignment(guard.id);
+        if (isSmart) {
+          this.coordinator.releaseAssignment(guard.id);
+        }
         guard.receiveVisualDetection(
           {
             x: targetX,
@@ -470,13 +723,13 @@ export class Game {
             timestamp
           },
           this.grid,
-          this.radioSystem
+          isSmart ? this.radioSystem : null
         );
       } else {
         if (guard.state === GUARD_STATES.CHASE) {
           guard.loseVisualContact(this.grid);
-          // Seed Bayesian belief prior strictly from last confirmed visual observation
-          if (this.beliefMap && guard.lastKnownPlayerPos) {
+          // Seed Bayesian belief prior strictly in SMART mode
+          if (isSmart && this.beliefMap && guard.lastKnownPlayerPos) {
             const lostTile = this.grid.worldToGrid(
               guard.lastKnownPlayerPos.x,
               guard.lastKnownPlayerPos.y
@@ -488,8 +741,8 @@ export class Game {
           guard.clearVisualDetection();
         }
 
-        // Acoustic fallback (visual pursuit always takes precedence)
-        if (guard.state !== GUARD_STATES.CHASE) {
+        // Acoustic fallback (SMART mode only; visual pursuit always takes precedence)
+        if (isSmart && guard.state !== GUARD_STATES.CHASE) {
           const soundEvent = this.soundSystem.checkPerception(guard.x, guard.y);
           if (
             soundEvent &&
@@ -508,10 +761,18 @@ export class Game {
         }
       }
 
-      const pendingMsg = guard.consumePendingBroadcast();
-      if (pendingMsg) {
-        outgoingMessages.push({ sender: guard, message: pendingMsg });
+      if (isSmart) {
+        const pendingMsg = guard.consumePendingBroadcast();
+        if (pendingMsg) {
+          outgoingMessages.push({ sender: guard, message: pendingMsg });
+        }
+      } else {
+        guard.consumePendingBroadcast();
       }
+    }
+
+    if (!isSmart) {
+      return;
     }
 
     // Distribute sanitized radio alerts to neighboring guards within RADIO_MAX_RANGE
@@ -556,7 +817,7 @@ export class Game {
     this.grid.render(this.ctx);
 
     // 2. Bayesian suspicion heatmap & tactical coordination overlay (toggled with H)
-    if (this.beliefMap) {
+    if (this.currentAIMode === AI_MODES.SMART && this.beliefMap) {
       this.heatmap.render(
         this.ctx,
         this.beliefMap,
@@ -565,6 +826,9 @@ export class Game {
         this.guards
       );
     }
+
+    // 2b. Glowing tactical extraction point pad
+    this._renderExtractionObjective();
 
     // 3. Subtle active-tile highlight under the player
     const { col, row } = this.grid.worldToGrid(this.player.x, this.player.y);
@@ -606,6 +870,90 @@ export class Game {
     for (let i = 0; i < this.guards.length; i++) {
       this.guards[i].renderBody(this.ctx);
     }
+  }
+
+  /**
+   * Renders the glowing neon emerald extraction objective pad and label.
+   * @private
+   */
+  _renderExtractionObjective() {
+    if (!this.grid) {
+      return;
+    }
+
+    const { col, row } = Constants.EXTRACTION_TILE;
+    const ts = this.grid.tileSize;
+    const x = col * ts;
+    const y = row * ts;
+    const cx = x + ts * 0.5;
+    const cy = y + ts * 0.5;
+    const timeSec =
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now() / 1000
+        : 0;
+    const pulse = 0.5 + 0.5 * Math.sin(timeSec * 4.5);
+
+    const ctx = this.ctx;
+    ctx.save();
+
+    // Soft pulsing emerald glow wash
+    const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, ts * 1.15);
+    grad.addColorStop(0, `rgba(34, 197, 94, ${(0.28 + 0.2 * pulse).toFixed(3)})`);
+    grad.addColorStop(1, 'rgba(34, 197, 94, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x - ts * 0.7, y - ts * 0.7, ts * 2.4, ts * 2.4);
+
+    // Extraction pad base
+    ctx.fillStyle = 'rgba(34, 197, 94, 0.22)';
+    ctx.fillRect(x + 2, y + 2, ts - 4, ts - 4);
+
+    // Corner brackets
+    const p = 3;
+    const t = 7;
+    ctx.strokeStyle = Constants.COLORS.OBJECTIVE;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x + p, y + p + t); ctx.lineTo(x + p, y + p); ctx.lineTo(x + p + t, y + p);
+    ctx.moveTo(x + ts - p - t, y + p); ctx.lineTo(x + ts - p, y + p); ctx.lineTo(x + ts - p, y + p + t);
+    ctx.moveTo(x + p, y + ts - p - t); ctx.lineTo(x + p, y + ts - p); ctx.lineTo(x + p + t, y + ts - p);
+    ctx.moveTo(x + ts - p - t, y + ts - p); ctx.lineTo(x + ts - p, y + ts - p); ctx.lineTo(x + ts - p, y + ts - p - t);
+    ctx.stroke();
+
+    // Inner animated diamond
+    const r = 6 + pulse * 2.5;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r);
+    ctx.lineTo(cx + r, cy);
+    ctx.lineTo(cx, cy + r);
+    ctx.lineTo(cx - r, cy);
+    ctx.closePath();
+    ctx.fillStyle = `rgba(74, 222, 128, ${(0.45 + 0.35 * pulse).toFixed(3)})`;
+    ctx.fill();
+    ctx.strokeStyle = '#DCFCE7';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Crisp EXTRACTION POINT label clamped cleanly inside canvas
+    const label = 'EXTRACTION POINT';
+    ctx.font = 'bold 8px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+    const tw = ctx.measureText(label).width;
+    const bw = tw + 8;
+    const bh = 12;
+    const bx = Math.max(2, Math.min(this.canvas.width - bw - 2, cx - bw * 0.5));
+    const by = y - bh - 4;
+
+    ctx.fillStyle = 'rgba(8, 11, 16, 0.9)';
+    ctx.strokeStyle = Constants.COLORS.OBJECTIVE;
+    ctx.lineWidth = 1;
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeRect(bx, by, bw, bh);
+
+    ctx.fillStyle = '#4ADE80';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, bx + bw * 0.5, by + bh * 0.5 + 0.5);
+
+    ctx.restore();
   }
 
   /**
@@ -913,6 +1261,127 @@ export class Game {
       this.hud.coordEl.textContent = text;
       this.hud.coordEl.classList.toggle('is-active', active.length > 0);
       this._lastCoordKey = text;
+    }
+  }
+
+  /**
+   * Updates the AI Mode toggle badge in the HUD.
+   * @private
+   */
+  _updateHudMode() {
+    if (!this.hud.modeBtn) {
+      return;
+    }
+
+    const isSmart = this.currentAIMode === AI_MODES.SMART;
+    const text = isSmart
+      ? '[M] AI MODE: SMART (ADVANCED)'
+      : '[M] AI MODE: SIMPLE (NAIVE)';
+
+    if (text !== this._lastModeKey) {
+      this.hud.modeBtn.textContent = text;
+      this.hud.modeBtn.classList.toggle('is-smart', isSmart);
+      this.hud.modeBtn.classList.toggle('is-simple', !isSmart);
+      this._lastModeKey = text;
+    }
+  }
+
+  /**
+   * Updates the Round counter badge.
+   * @private
+   */
+  _updateHudRound() {
+    if (!this.hud.roundEl) {
+      return;
+    }
+
+    const text = `ROUND: #${this.roundNumber}`;
+    if (text !== this._lastRoundKey) {
+      this.hud.roundEl.textContent = text;
+      this._lastRoundKey = text;
+    }
+  }
+
+  /**
+   * Synchronizes the Round Over / Mission Success dialog overlay.
+   * @private
+   */
+  _updateRoundModal() {
+    const modal = this.hud.roundModal;
+    if (!modal) {
+      return;
+    }
+
+    modal.classList.toggle('is-visible', this.roundOver);
+    modal.classList.toggle('is-caught', this.roundOutcome === 'CAUGHT');
+    modal.classList.toggle('is-escaped', this.roundOutcome === 'ESCAPED');
+
+    if (!this.roundOver) {
+      return;
+    }
+
+    if (this.hud.roundTitle) {
+      this.hud.roundTitle.textContent =
+        this.roundOutcome === 'CAUGHT'
+          ? `ELIMINATED / CAUGHT by [${this.caughtByGuardId ?? 'GUARD'}]`
+          : 'MISSION SUCCESSFUL / EXTRACTION CONFIRMED';
+    }
+
+    if (this.hud.roundMeta) {
+      const entry = this._lastRoundEntry;
+      if (entry) {
+        this.hud.roundMeta.textContent =
+          `Round #${entry.round} · Mode: ${entry.mode} AI · Time: ${entry.durationSeconds}s · Rocks Used: ${entry.rocksUsed}`;
+      } else {
+        this.hud.roundMeta.textContent = `Round #${this.roundNumber} · Mode: ${this.currentAIMode} AI`;
+      }
+    }
+  }
+
+  /**
+   * Synchronizes the Experiment Telemetry Stats modal table.
+   * @private
+   */
+  _updateStatsModal() {
+    const modal = this.hud.statsModal;
+    if (!modal) {
+      return;
+    }
+
+    modal.classList.toggle('is-visible', this.statsModalOpen);
+    if (!this.statsModalOpen) {
+      return;
+    }
+
+    const stats = this.experimentLogger.getStatistics();
+    if (this.hud.statsTotal) {
+      this.hud.statsTotal.textContent = `TOTAL ROUNDS PLAYED: ${stats.totalRounds}`;
+    }
+
+    if (this.hud.statsBody) {
+      const fmtSec = (v) => (v === null ? '—' : `${v.toFixed(1)}s`);
+      this.hud.statsBody.innerHTML = `
+        <tr>
+          <td>Rounds Played</td>
+          <td>${stats.simpleRounds}</td>
+          <td>${stats.smartRounds}</td>
+        </tr>
+        <tr>
+          <td>Catch Rate %</td>
+          <td>${stats.simpleCatchRate}%</td>
+          <td>${stats.smartCatchRate}%</td>
+        </tr>
+        <tr>
+          <td>Avg. Time to Catch</td>
+          <td>${fmtSec(stats.simpleAvgTimeToCatch)}</td>
+          <td>${fmtSec(stats.smartAvgTimeToCatch)}</td>
+        </tr>
+        <tr>
+          <td>Avg. Round Duration</td>
+          <td>${stats.simpleRounds > 0 ? `${stats.simpleAvgTime.toFixed(1)}s` : '—'}</td>
+          <td>${stats.smartRounds > 0 ? `${stats.smartAvgTime.toFixed(1)}s` : '—'}</td>
+        </tr>
+      `;
     }
   }
 

@@ -96,6 +96,34 @@ export class StateMachine {
   }
 
   /**
+   * Forces a direct state transition bypassing the legal transition table
+   * (used strictly for AI mode switching or naive fallback behavior).
+   * @param {string} nextState
+   * @param {any} [context=null]
+   * @returns {boolean}
+   */
+  forceTransition(nextState, context = null) {
+    if (nextState === this._state) {
+      return false;
+    }
+
+    const prevState = this._state;
+    if (this._onExit) {
+      this._onExit(prevState, nextState, context);
+    }
+
+    this._previousState = prevState;
+    this._state = nextState;
+    this._timeInState = 0;
+
+    if (this._onEnter) {
+      this._onEnter(nextState, prevState, context);
+    }
+
+    return true;
+  }
+
+  /**
    * Advances time spent in the current state.
    * @param {number} dt Delta time in seconds
    */

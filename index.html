@@ -50,11 +50,58 @@
       <div id="comms-banner" role="status" aria-live="polite">
         <span class="comms-dot" aria-hidden="true"></span>
         <span id="hud-comms" class="hud-comms">COMMS: CHANNEL CLEAR [142.85 MHz]</span>
+        <div class="exp-controls">
+          <button id="hud-mode" type="button" class="exp-btn is-smart" title="Toggle AI Mode (M)">
+            [M] AI MODE: SMART (ADVANCED)
+          </button>
+          <span id="hud-round" class="hud-round">ROUND: #1</span>
+          <button id="hud-stats-btn" type="button" class="exp-btn" title="Toggle Experiment Stats (T)">
+            STATS: [T]
+          </button>
+        </div>
       </div>
 
       <div id="canvas-frame">
         <canvas id="gameCanvas" width="896" height="640"></canvas>
         <div id="hud-toast" class="hud-toast" role="status" aria-live="polite"></div>
+
+        <div id="round-over-modal" class="tactical-modal" role="dialog" aria-modal="true" aria-labelledby="round-over-title">
+          <div class="modal-card modal-round">
+            <h2 id="round-over-title" class="modal-title">ROUND OVER</h2>
+            <p id="round-over-meta" class="modal-meta">—</p>
+            <button id="btn-next-round" type="button" class="modal-btn modal-btn-primary">
+              [ NEXT ROUND ]
+            </button>
+            <span class="modal-subhint">Press SPACE or Click to Start Next Round</span>
+          </div>
+        </div>
+
+        <div id="stats-modal" class="tactical-modal" role="dialog" aria-modal="true" aria-labelledby="stats-title">
+          <div class="modal-card modal-stats">
+            <div class="stats-header">
+              <h2 id="stats-title" class="modal-title">EXPERIMENT TELEMETRY LAB</h2>
+              <span id="stats-total" class="stats-total">TOTAL ROUNDS PLAYED: 0</span>
+            </div>
+            <table class="stats-table">
+              <thead>
+                <tr>
+                  <th>Metric</th>
+                  <th class="col-simple">Simple AI (Naive)</th>
+                  <th class="col-smart">Smart AI (Bayesian)</th>
+                </tr>
+              </thead>
+              <tbody id="stats-table-body"></tbody>
+            </table>
+            <div class="stats-actions">
+              <button id="btn-export-csv" type="button" class="modal-btn modal-btn-export">
+                [ EXPORT EXPERIMENT CSV ]
+              </button>
+              <button id="btn-close-stats" type="button" class="modal-btn">
+                CLOSE [T / ESC]
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <footer id="guard-monitor" aria-label="Guard State Monitor">
@@ -62,7 +109,7 @@
           <span class="monitor-label">AI UNITS</span>
           <div id="hud-guards" class="hud-guards">—</div>
         </div>
-        <span class="hud-hint">[WASD / Arrows]: Move &middot; [L-CLICK / SPACE]: Rock &middot; [H]: Heatmap</span>
+        <span class="hud-hint">[WASD]: Move &middot; [CLICK/SPACE]: Rock &middot; [H]: Heatmap &middot; [M]: Mode &middot; [T]: Stats</span>
       </footer>
 
       <div id="belief-telemetry" aria-label="Belief Map Telemetry">

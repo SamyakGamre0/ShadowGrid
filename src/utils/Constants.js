@@ -34,6 +34,11 @@ export const RADIO_MESSAGE_TYPES = Object.freeze({
   SOUND: 'SUSPICIOUS_NOISE'
 });
 
+export const AI_MODES = Object.freeze({
+  SMART: 'SMART',
+  SIMPLE: 'SIMPLE'
+});
+
 export const HEATMAP_COLORS = Object.freeze([
   Object.freeze({ threshold: 0.0, color: 'rgba(11, 15, 25, 0.0)' }),
   Object.freeze({ threshold: 0.05, color: 'rgba(49, 46, 129, 0.25)' }),
@@ -58,6 +63,8 @@ const COLORS = Object.freeze({
   SOUND_RIPPLE_ROCK: 'rgba(234, 179, 8, 0.6)',
   RADIO_WAVE: 'rgba(34, 197, 94, 0.45)',
   RADIO_TEXT: '#4ADE80',
+  OBJECTIVE: '#22C55E',
+  OBJECTIVE_GLOW: 'rgba(34, 197, 94, 0.3)',
   STATUS_HIDDEN: '#22C55E',
   STATUS_DETECTED: '#EF4444',
   TEXT: '#94A3B8'
@@ -78,6 +85,10 @@ export const Constants = Object.freeze({
   GUARD_STATE_COLORS,
   SOUND_TYPES,
   RADIO_MESSAGE_TYPES,
+  AI_MODES,
+  DEFAULT_AI_MODE: AI_MODES.SMART,
+  SIMPLE_GIVEUP_DELAY: 1.0,
+  EXTRACTION_TILE: Object.freeze({ col: 26, row: 18 }),
   HEATMAP_COLORS,
   COLORS,
   PLAYER_SPEED: 160,
