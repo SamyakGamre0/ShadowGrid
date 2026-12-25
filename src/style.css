@@ -387,6 +387,30 @@ body {
   white-space: nowrap;
 }
 
+#coordination-monitor {
+  display: flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-top: 1px solid #132033;
+  background-color: #060910;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  min-height: 24px;
+}
+
+.hud-coord {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-coord.is-active {
+  color: #22D3EE;
+  font-weight: 700;
+}
+
 @media (max-width: 720px) {
   #hud {
     flex-wrap: wrap;

@@ -6,16 +6,18 @@ import { Perception } from '../ai/Perception.js';
 import { SoundSystem } from '../systems/Sound.js';
 import { RadioSystem } from '../systems/Radio.js';
 import { BeliefMap } from '../ai/BeliefMap.js';
+import { Coordinator } from '../ai/Coordinator.js';
 import { Heatmap } from '../ui/Heatmap.js';
 
 const FPS_SAMPLE_INTERVAL = 0.25; // Seconds between HUD FPS updates
 const AUDIO_ALERT_DURATION = 2.2; // Seconds to flash "ALERT: G# heard noise!"
 const TOAST_DURATION = 1.8; // Seconds to flash heatmap toggle notification
 const COMMS_IDLE_TEXT = 'COMMS: CHANNEL CLEAR [142.85 MHz]';
+const COORD_IDLE_TEXT = 'COORDINATION: PATROL DISPERSAL (STANDBY)';
 
 /**
  * Core ShadowGrid engine loop coordinating input, simulation, perception, acoustics,
- * radio communication, Bayesian belief tracking, rendering, and HUD updates.
+ * radio communication, Bayesian belief tracking, multi-guard coordination, rendering, and HUD updates.
  */
 export class Game {
   /**
@@ -32,7 +34,8 @@ export class Game {
    *   heatmapEl?: HTMLElement|null,
    *   peakEl?: HTMLElement|null,
    *   entropyEl?: HTMLElement|null,
-   *   toastEl?: HTMLElement|null
+   *   toastEl?: HTMLElement|null,
+   *   coordEl?: HTMLElement|null
    * }} [hudElements={}]
    */
   constructor(canvas, hudElements = {}) {
@@ -62,13 +65,15 @@ export class Game {
       heatmapEl: hudElements.heatmapEl ?? null,
       peakEl: hudElements.peakEl ?? null,
       entropyEl: hudElements.entropyEl ?? null,
-      toastEl: hudElements.toastEl ?? null
+      toastEl: hudElements.toastEl ?? null,
+      coordEl: hudElements.coordEl ?? null
     };
 
     this.levelManager = new LevelManager();
     this.player = new Player();
     this.soundSystem = new SoundSystem();
     this.radioSystem = new RadioSystem();
+    this.coordinator = new Coordinator();
     /** @type {BeliefMap|null} */
     this.beliefMap = null;
     this.heatmap = new Heatmap();
@@ -112,6 +117,7 @@ export class Game {
     this._lastPeakKey = '';
     this._lastEntropyKey = '';
     this._lastToastKey = '';
+    this._lastCoordKey = '';
 
     this._tick = this._tick.bind(this);
     this._onKeyDown = this._handleKeyDown.bind(this);
@@ -120,7 +126,7 @@ export class Game {
   }
 
   /**
-   * Loads a level by built-in ID, instantiates guards and BeliefMap, resets systems, and updates HUD.
+   * Loads a level by built-in ID, instantiates guards, BeliefMap, and resets Coordinator/systems.
    * @param {string} levelId
    */
   loadLevel(levelId) {
@@ -130,6 +136,7 @@ export class Game {
 
     this.soundSystem.clear();
     this.radioSystem.clear();
+    this.coordinator.clear();
     this.beliefMap = new BeliefMap(grid);
     this.projectiles = [];
     this.player.resetInventory();
@@ -156,6 +163,7 @@ export class Game {
     this._lastPeakKey = '';
     this._lastEntropyKey = '';
     this._lastToastKey = '';
+    this._lastCoordKey = '';
     this._updateHudCoords();
     this._updateHudStatus();
     this._updateHudGuards();
@@ -163,6 +171,7 @@ export class Game {
     this._updateHudAlert();
     this._updateHudComms();
     this._updateHudBelief();
+    this._updateHudCoord();
   }
 
   /**
@@ -260,7 +269,18 @@ export class Game {
       this.radioSystem.update(dt);
 
       for (let i = 0; i < this.guards.length; i++) {
-        this.guards[i].update(dt, this.grid);
+        const guard = this.guards[i];
+        guard.update(dt, this.grid);
+
+        if (guard.consumeSectorCleared()) {
+          const reassigned =
+            this.beliefMap &&
+            this.coordinator.requestNextSector(guard, this.guards, this.beliefMap, this.grid);
+          if (!reassigned) {
+            this.coordinator.releaseAssignment(guard.id);
+            guard.finishSearch(this.grid);
+          }
+        }
       }
 
       // 3. Perception (visual priority, then anonymous acoustic, then radio distribution)
@@ -274,6 +294,11 @@ export class Game {
           polygon: guard.visionPolygon
         }));
         this.beliefMap.update(dt, visionPolygons);
+
+        // 5. Periodic multi-guard tactical sector coordination (every 1.0s)
+        if (this.coordinator.tick(dt)) {
+          this.coordinator.assignSearchRoles(this.guards, this.beliefMap, this.grid);
+        }
       }
     }
 
@@ -298,10 +323,10 @@ export class Game {
       }
     }
 
-    // 5. Render
+    // 6. Render
     this._render();
 
-    // 6. HUD update
+    // 7. HUD update
     this._updateFps(rawDt);
     this._updateHudCoords();
     this._updateHudStatus();
@@ -310,6 +335,7 @@ export class Game {
     this._updateHudAlert();
     this._updateHudComms();
     this._updateHudBelief();
+    this._updateHudCoord();
     this._updateHudToast();
 
     this._rafId = window.requestAnimationFrame(this._tick);
@@ -409,6 +435,7 @@ export class Game {
     const targetX = this.player.x;
     const targetY = this.player.y;
     const outgoingMessages = [];
+    let shouldCoordinate = false;
 
     for (let i = 0; i < this.guards.length; i++) {
       const guard = this.guards[i];
@@ -435,6 +462,7 @@ export class Game {
       );
 
       if (visible) {
+        this.coordinator.releaseAssignment(guard.id);
         guard.receiveVisualDetection(
           {
             x: targetX,
@@ -454,6 +482,7 @@ export class Game {
               guard.lastKnownPlayerPos.y
             );
             this.beliefMap.seedObservation(lostTile.col, lostTile.row, 1.0);
+            shouldCoordinate = true;
           }
         } else {
           guard.clearVisualDetection();
@@ -473,6 +502,7 @@ export class Game {
               const soundTile = this.grid.worldToGrid(soundEvent.x, soundEvent.y);
               const boost = soundEvent.intensity >= 0.8 ? 0.85 : 0.45;
               this.beliefMap.seedAcousticObservation(soundTile.col, soundTile.row, boost);
+              shouldCoordinate = true;
             }
           }
         }
@@ -501,10 +531,15 @@ export class Game {
         if (listener.id === sender.id) continue;
 
         const dist = Math.hypot(listener.x - sender.x, listener.y - sender.y);
-        if (dist <= RADIO_MAX_RANGE) {
-          listener.receiveRadioAlert(message, this.grid);
+        if (dist <= RADIO_MAX_RANGE && listener.receiveRadioAlert(message, this.grid)) {
+          shouldCoordinate = true;
         }
       }
+    }
+
+    // Immediately coordinate search roles when visual contact breaks or alerts fire
+    if (shouldCoordinate && this.beliefMap && this.beliefMap.active) {
+      this.coordinator.assignSearchRoles(this.guards, this.beliefMap, this.grid);
     }
   }
 
@@ -520,9 +555,15 @@ export class Game {
     // 1. Cached static grid & wall layer
     this.grid.render(this.ctx);
 
-    // 2. Bayesian suspicion heatmap overlay (toggled with H)
+    // 2. Bayesian suspicion heatmap & tactical coordination overlay (toggled with H)
     if (this.beliefMap) {
-      this.heatmap.render(this.ctx, this.beliefMap, this.grid.tileSize);
+      this.heatmap.render(
+        this.ctx,
+        this.beliefMap,
+        this.grid.tileSize,
+        this.coordinator,
+        this.guards
+      );
     }
 
     // 3. Subtle active-tile highlight under the player
@@ -842,6 +883,36 @@ export class Game {
         this.hud.entropyEl.textContent = entropyText;
         this._lastEntropyKey = entropyText;
       }
+    }
+  }
+
+  /**
+   * Updates the Tactical Coordination Monitor readout in the HUD.
+   * @private
+   */
+  _updateHudCoord() {
+    if (!this.hud.coordEl) {
+      return;
+    }
+
+    const active = this.coordinator.getActiveAssignments();
+    let text = COORD_IDLE_TEXT;
+
+    if (active.length > 0) {
+      const roleName = (role) => {
+        if (role === 'PEAK') return 'Peak';
+        if (role === 'CHOKEPOINT') return 'Chokepoint';
+        if (role === 'SWEEPER') return 'Sweeper';
+        return role;
+      };
+      const parts = active.map((a) => `${a.guardId}->${roleName(a.role)} [${a.col},${a.row}]`);
+      text = `COORDINATION: ${parts.join(' | ')}`;
+    }
+
+    if (text !== this._lastCoordKey) {
+      this.hud.coordEl.textContent = text;
+      this.hud.coordEl.classList.toggle('is-active', active.length > 0);
+      this._lastCoordKey = text;
     }
   }
 

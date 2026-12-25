@@ -93,6 +93,14 @@ export class Guard {
     /** @type {Readonly<{ id: string, senderId: string, senderName: string, type: string, location: Readonly<{ x: number, y: number }>, timestamp: number }>|null} */
     this._pendingBroadcast = null;
 
+    // Coordinated multi-guard search state
+    /** @type {{ col: number, row: number }|null} */
+    this.searchTarget = null;
+    /** @type {string|null} */
+    this.searchRole = null;
+    this._isEnRouteToSearch = false;
+    this._sectorClearedPending = false;
+
     this.fsm = new StateMachine(GUARD_STATES.PATROL, {
       onEnter: (nextState, prevState, context) => {
         this._handleEnterState(nextState, prevState, context);
@@ -122,6 +130,7 @@ export class Guard {
         this.suspiciousTimer = 0;
         this.searchTimer = 0;
         this.waitTime = 0.25;
+        this._clearSearchAssignment();
         break;
 
       case GUARD_STATES.CHASE:
@@ -129,6 +138,7 @@ export class Guard {
         this.suspiciousTimer = 0;
         this.searchTimer = 0;
         this._lastHeardEventKey = null;
+        this._clearSearchAssignment();
         break;
 
       case GUARD_STATES.SUSPICIOUS:
@@ -140,17 +150,22 @@ export class Guard {
         break;
 
       case GUARD_STATES.SEARCH:
-        this.activePath = [];
         this.vx = 0;
         this.vy = 0;
         this.searchTimer = Constants.SEARCH_DURATION;
         this.sweepAngle = this.rotation;
         this.sweepElapsed = 0;
+        this._sectorClearedPending = false;
+        if (!context?.coordinated) {
+          this.activePath = [];
+          this._isEnRouteToSearch = false;
+        }
         break;
 
       case GUARD_STATES.RETURN:
         this.lastObservedTile = null;
         this.searchTimer = 0;
+        this._clearSearchAssignment();
         this.currentWaypointIndex = this._findClosestPatrolWaypointIndex();
         if (grid && this.patrolTiles.length > 0) {
           const targetTile = this.patrolTiles[this.currentWaypointIndex];
@@ -158,6 +173,17 @@ export class Guard {
         }
         break;
     }
+  }
+
+  /**
+   * Clears assigned coordinated search role and sector target.
+   * @private
+   */
+  _clearSearchAssignment() {
+    this.searchTarget = null;
+    this.searchRole = null;
+    this._isEnRouteToSearch = false;
+    this._sectorClearedPending = false;
   }
 
   /**
@@ -388,12 +414,42 @@ export class Guard {
   }
 
   /**
-   * Sweeps vision cone smoothly +/- 60 degrees every 1.5s for SEARCH_DURATION seconds.
+   * Navigates to an assigned search sector if en route, then sweeps +/- 60 degrees
+   * every 1.5s for SEARCH_DURATION seconds to clear the room.
    * @param {number} dt
    * @param {import('../game/Grid.js').Grid|null} grid
    * @private
    */
   _updateSearch(dt, grid) {
+    if (this._isEnRouteToSearch && this.searchTarget) {
+      const targetX = (this.searchTarget.col + 0.5) * this.tileSize;
+      const targetY = (this.searchTarget.row + 0.5) * this.tileSize;
+      const dist = Math.hypot(targetX - this.x, targetY - this.y);
+
+      if (dist <= this.tileSize) {
+        // Within 1 tile of assigned sector: stop and begin room sweep
+        this._isEnRouteToSearch = false;
+        this.activePath = [];
+        this.vx = 0;
+        this.vy = 0;
+        this.sweepAngle = this.rotation;
+        this.sweepElapsed = 0;
+        this.searchTimer = Constants.SEARCH_DURATION;
+        return;
+      }
+
+      const arrived = this.followPath(dt, Constants.GUARD_SPEED_CAUTIOUS);
+      if (arrived) {
+        this._isEnRouteToSearch = false;
+        this.vx = 0;
+        this.vy = 0;
+        this.sweepAngle = this.rotation;
+        this.sweepElapsed = 0;
+        this.searchTimer = Constants.SEARCH_DURATION;
+      }
+      return;
+    }
+
     this.vx = 0;
     this.vy = 0;
     this.sweepElapsed += dt;
@@ -404,8 +460,76 @@ export class Guard {
     this._rotateToward(targetAngle, dt);
 
     if (this.searchTimer <= 0) {
-      this.fsm.transition(GUARD_STATES.RETURN, { grid });
+      if (this.searchTarget) {
+        // Let coordinator try to assign a new unsearched high-probability sector
+        this._sectorClearedPending = true;
+      } else {
+        this.fsm.transition(GUARD_STATES.RETURN, { grid });
+      }
     }
+  }
+
+  /**
+   * Assigns a coordinated tactical search target and role from the Coordinator.
+   * Ignored while actively in CHASE (direct visual pursuit takes precedence).
+   * @param {number} col
+   * @param {number} row
+   * @param {string} role
+   * @param {import('../game/Grid.js').Grid|null} [grid=null]
+   * @returns {boolean} True if assignment was accepted
+   */
+  assignSearchTarget(col, row, role, grid = null) {
+    if (this.state === GUARD_STATES.CHASE) {
+      return false;
+    }
+
+    this.searchTarget = { col, row };
+    this.searchRole = role;
+    this._sectorClearedPending = false;
+    this.searchTimer = Constants.SEARCH_DURATION;
+    this.sweepElapsed = 0;
+
+    if (grid) {
+      this._buildPathToTile(col, row, grid);
+      const targetX = (col + 0.5) * grid.tileSize;
+      const targetY = (row + 0.5) * grid.tileSize;
+      this._isEnRouteToSearch = Math.hypot(targetX - this.x, targetY - this.y) > grid.tileSize;
+      if (!this._isEnRouteToSearch) {
+        this.activePath = [];
+        this.sweepAngle = this.rotation;
+      }
+    } else {
+      this._isEnRouteToSearch = false;
+    }
+
+    if (this.state !== GUARD_STATES.SEARCH) {
+      if (!this.fsm.transition(GUARD_STATES.SEARCH, { grid, coordinated: true })) {
+        this.fsm.transition(GUARD_STATES.SUSPICIOUS, { grid });
+        this.fsm.transition(GUARD_STATES.SEARCH, { grid, coordinated: true });
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Consumes the flag indicating this guard finished sweeping its assigned sector.
+   * @returns {boolean}
+   */
+  consumeSectorCleared() {
+    if (!this._sectorClearedPending) {
+      return false;
+    }
+    this._sectorClearedPending = false;
+    return true;
+  }
+
+  /**
+   * Transitions a searching guard back to RETURN when no unsearched sectors remain.
+   * @param {import('../game/Grid.js').Grid|null} [grid=null]
+   */
+  finishSearch(grid = null) {
+    this._clearSearchAssignment();
+    this.fsm.transition(GUARD_STATES.RETURN, { grid });
   }
 
   /**
@@ -645,7 +769,8 @@ export class Guard {
       this.activePath.length > 0 &&
       (this.state === GUARD_STATES.CHASE ||
         this.state === GUARD_STATES.SUSPICIOUS ||
-        this.state === GUARD_STATES.RETURN)
+        this.state === GUARD_STATES.RETURN ||
+        (this.state === GUARD_STATES.SEARCH && this._isEnRouteToSearch))
     ) {
       ctx.save();
       ctx.setLineDash([4, 4]);
@@ -775,8 +900,21 @@ export class Guard {
 
     ctx.restore();
 
-    // Tactical pill badge above guard: [G1: PATROL]
-    const label = `[${this.id}: ${this.state}]`;
+    // Tactical pill badge above guard: [G1: PATROL] or [G1: SEARCH - PEAK]
+    let roleSuffix = '';
+    if (
+      this.searchRole &&
+      (this.state === GUARD_STATES.SEARCH || this.state === GUARD_STATES.SUSPICIOUS)
+    ) {
+      const shortRole =
+        this.searchRole === 'CHOKEPOINT'
+          ? 'CHOKE'
+          : this.searchRole === 'SWEEPER'
+            ? 'SWEEP'
+            : this.searchRole;
+      roleSuffix = ` - ${shortRole}`;
+    }
+    const label = `[${this.id}: ${this.state}${roleSuffix}]`;
     ctx.save();
     ctx.font = BADGE_FONT;
     const textWidth = ctx.measureText(label).width;

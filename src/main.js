@@ -18,7 +18,8 @@ function bootstrap() {
     heatmapEl: document.getElementById('hud-heatmap'),
     peakEl: document.getElementById('hud-peak'),
     entropyEl: document.getElementById('hud-entropy'),
-    toastEl: document.getElementById('hud-toast')
+    toastEl: document.getElementById('hud-toast'),
+    coordEl: document.getElementById('hud-coord')
   });
 
   game.start('level1');

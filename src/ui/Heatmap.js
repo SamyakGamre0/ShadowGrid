@@ -73,16 +73,36 @@ export class Heatmap {
   }
 
   /**
-   * Renders the normalized spectral heat overlay and peak belief reticle.
+   * Renders the normalized spectral heat overlay, peak belief reticle,
+   * and optional multi-guard tactical coordination lines when visible.
    * @param {CanvasRenderingContext2D} ctx
    * @param {import('../ai/BeliefMap.js').BeliefMap} beliefMap
    * @param {number} [tileSize=Constants.TILE_SIZE]
+   * @param {import('../ai/Coordinator.js').Coordinator|null} [coordinator=null]
+   * @param {import('../ai/Guard.js').Guard[]|null} [guards=null]
    */
-  render(ctx, beliefMap, tileSize = Constants.TILE_SIZE) {
-    if (!this.visible || !beliefMap || !beliefMap.active) {
+  render(ctx, beliefMap, tileSize = Constants.TILE_SIZE, coordinator = null, guards = null) {
+    if (!this.visible) {
       return;
     }
 
+    if (beliefMap && beliefMap.active) {
+      this._renderBeliefField(ctx, beliefMap, tileSize);
+    }
+
+    if (coordinator && Array.isArray(guards)) {
+      this._renderCoordinationLines(ctx, coordinator, guards, tileSize);
+    }
+  }
+
+  /**
+   * Draws normalized spectral probability tiles and the peak reticle.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {import('../ai/BeliefMap.js').BeliefMap} beliefMap
+   * @param {number} tileSize
+   * @private
+   */
+  _renderBeliefField(ctx, beliefMap, tileSize) {
     const peak = beliefMap.getPeakCell();
     const pMax = peak.probability;
     if (pMax <= 0 || peak.col < 0) {
@@ -168,6 +188,94 @@ export class Heatmap {
     ctx.textBaseline = 'middle';
     ctx.fillText(tag, bx + bw * 0.5, by + bh * 0.5 + 0.5);
 
+    ctx.restore();
+  }
+
+  /**
+   * Draws dashed tactical assignment lines and target reticles for coordinated guards.
+   * Role colors: Orange = PEAK, Cyan = CHOKEPOINT, Purple = SWEEPER.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {import('../ai/Coordinator.js').Coordinator} coordinator
+   * @param {import('../ai/Guard.js').Guard[]} guards
+   * @param {number} tileSize
+   * @private
+   */
+  _renderCoordinationLines(ctx, coordinator, guards, tileSize) {
+    const assignments = coordinator.getActiveAssignments();
+    if (assignments.length === 0) {
+      return;
+    }
+
+    const timeSec =
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now() / 1000
+        : 0;
+    const pulse = 0.6 + 0.4 * Math.sin(timeSec * 5);
+    const guardMap = new Map();
+    for (let i = 0; i < guards.length; i++) {
+      guardMap.set(guards[i].id, guards[i]);
+    }
+
+    const roleRgb = {
+      PEAK: '251, 146, 60',       // Orange
+      CHOKEPOINT: '34, 211, 238', // Cyan
+      SWEEPER: '192, 132, 252'    // Purple
+    };
+
+    const roleShort = {
+      PEAK: 'TARGET',
+      CHOKEPOINT: 'CHOKE',
+      SWEEPER: 'SWEEP'
+    };
+
+    ctx.save();
+    for (let i = 0; i < assignments.length; i++) {
+      const a = assignments[i];
+      const guard = guardMap.get(a.guardId);
+      if (!guard) continue;
+
+      const rgb = roleRgb[a.role] ?? '192, 132, 252';
+      const tx = (a.col + 0.5) * tileSize;
+      const ty = (a.row + 0.5) * tileSize;
+
+      // Subtle dashed tactical assignment line from guard to assigned sector
+      ctx.setLineDash([6, 5]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = `rgba(${rgb}, 0.58)`;
+      ctx.beginPath();
+      ctx.moveTo(guard.x, guard.y);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+
+      // Pulsing diamond reticle at assigned target tile
+      ctx.setLineDash([]);
+      const r = 7 + pulse * 2.5;
+      ctx.strokeStyle = `rgba(${rgb}, ${(0.55 + 0.4 * pulse).toFixed(3)})`;
+      ctx.fillStyle = `rgba(${rgb}, 0.14)`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty - r);
+      ctx.lineTo(tx + r, ty);
+      ctx.lineTo(tx, ty + r);
+      ctx.lineTo(tx - r, ty);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Compact role target tag
+      const label = `${a.guardId} ${roleShort[a.role] ?? 'TARGET'}`;
+      ctx.font = 'bold 8px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+      const tw = ctx.measureText(label).width;
+      const bx = tx - (tw + 6) * 0.5;
+      const by = ty + r + 3;
+
+      ctx.fillStyle = 'rgba(8, 11, 16, 0.85)';
+      ctx.fillRect(bx, by, tw + 6, 11);
+      ctx.fillStyle = `rgb(${rgb})`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, tx, by + 5.5);
+    }
     ctx.restore();
   }
 }
