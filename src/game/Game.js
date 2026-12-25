@@ -86,7 +86,8 @@ export class Game {
       statsTotal: hudElements.statsTotal ?? null,
       statsBody: hudElements.statsBody ?? null,
       exportCsvBtn: hudElements.exportCsvBtn ?? null,
-      closeStatsBtn: hudElements.closeStatsBtn ?? null
+      closeStatsBtn: hudElements.closeStatsBtn ?? null,
+      levelTabs: Array.isArray(hudElements.levelTabs) ? hudElements.levelTabs : []
     };
 
     this.levelManager = new LevelManager();
@@ -104,6 +105,8 @@ export class Game {
     this.projectiles = [];
     this.grid = null;
     this.level = null;
+    this.currentLevelIndex = 1;
+    this.extractionTile = { col: Constants.EXTRACTION_TILE.col, row: Constants.EXTRACTION_TILE.row };
 
     // Comparison mode & round state
     this.currentAIMode = Constants.DEFAULT_AI_MODE;
@@ -162,44 +165,72 @@ export class Game {
       this._showToast('EXPORTED: shadowgrid_experiment_data.csv');
     };
     this._onNextRoundClick = () => this.nextRound();
+    this._onLevelTabClicks = this.hud.levelTabs.map((tab) => {
+      const idx = Number(tab.dataset.level);
+      return { tab, handler: () => this.switchLevel(idx) };
+    });
     this._keysBound = false;
     this._uiBound = false;
     this.player.setThrowHandler((aim) => this._handleRockThrow(aim));
   }
 
   /**
-   * Loads a level by built-in ID, instantiates guards, BeliefMap, and resets Coordinator/systems.
-   * @param {string} levelId
+   * Hot-swaps cleanly to level 1, 2, or 3, purging all prior state and caches.
+   * @param {number} levelIndex
+   */
+  switchLevel(levelIndex) {
+    if (!Number.isInteger(levelIndex) || levelIndex < 1 || levelIndex > 3) {
+      return;
+    }
+
+    this.statsModalOpen = false;
+    this.loadLevel(levelIndex);
+    this._showToast(`LOADED: ${this.level?.name ?? `LEVEL ${levelIndex}`}`);
+  }
+
+  /**
+   * Loads a level by numeric index (1-3) or string ID, instantiates guards & BeliefMap,
+   * resets all dynamic systems cleanly, and refreshes the HUD.
+   * @param {number|string} levelId
    */
   loadLevel(levelId) {
-    this._activeLevelId = levelId;
-    const { level, grid } = this.levelManager.loadLevelById(levelId, this.player);
-    this.level = level;
-    this.grid = grid;
+    const result = this.levelManager.loadLevel(levelId, this.player);
+    this._activeLevelId = result.levelNumber;
+    this.currentLevelIndex = result.levelNumber;
+    this.level = result.level;
+    this.grid = result.grid;
+    this.extractionTile = { col: result.extractionTile.col, row: result.extractionTile.row };
 
+    // Clean full state reset across all subsystems (no leaks or stale refs)
     this.soundSystem.clear();
     this.radioSystem.clear();
     this.coordinator.clear();
-    this.beliefMap = new BeliefMap(grid);
-    this.projectiles = [];
+    if (this.beliefMap) {
+      this.beliefMap.reset();
+    }
+    this.beliefMap = new BeliefMap(result.grid);
+    this.projectiles.length = 0;
     this.player.resetInventory();
+    this.player.keys.clear();
+    this.player.vx = 0;
+    this.player.vy = 0;
     this.roundOver = false;
     this.roundOutcome = null;
     this.caughtByGuardId = null;
+    this._lastRoundEntry = null;
     this._audioAlertText = '';
     this._audioAlertTimer = 0;
     this._radioBannerText = '';
     this._radioBannerTimer = 0;
 
-    const guardDefs = Array.isArray(level.guards) ? level.guards : [];
-    this.guards = guardDefs.map((def) => {
-      const g = new Guard(def, grid.tileSize);
-      g.setAIMode(this.currentAIMode, grid);
+    this.guards = result.guards.map((def) => {
+      const g = new Guard(def, result.grid.tileSize);
+      g.setAIMode(this.currentAIMode, result.grid);
       return g;
     });
 
     if (this.hud.levelEl) {
-      this.hud.levelEl.textContent = level.name;
+      this.hud.levelEl.textContent = result.name;
     }
 
     this.experimentLogger.startRound();
@@ -243,8 +274,21 @@ export class Game {
     this._updateHudCoord();
     this._updateHudMode();
     this._updateHudRound();
+    this._updateHudLevelTabs();
     this._updateRoundModal();
     this._updateStatsModal();
+  }
+
+  /**
+   * Highlights the active level selection tab in cyan accent.
+   * @private
+   */
+  _updateHudLevelTabs() {
+    for (let i = 0; i < this.hud.levelTabs.length; i++) {
+      const tab = this.hud.levelTabs[i];
+      const idx = Number(tab.dataset.level);
+      tab.classList.toggle('is-active', idx === this.currentLevelIndex);
+    }
   }
 
   /**
@@ -382,6 +426,21 @@ export class Game {
       return;
     }
 
+    if (event.code === 'Digit1') {
+      this.switchLevel(1);
+      return;
+    }
+
+    if (event.code === 'Digit2') {
+      this.switchLevel(2);
+      return;
+    }
+
+    if (event.code === 'Digit3') {
+      this.switchLevel(3);
+      return;
+    }
+
     if (event.code === 'Space' && this.roundOver && !this.statsModalOpen) {
       event.preventDefault();
       this.nextRound();
@@ -413,6 +472,9 @@ export class Game {
       this.hud.closeStatsBtn?.addEventListener('click', this._onCloseStatsClick);
       this.hud.exportCsvBtn?.addEventListener('click', this._onExportCsvClick);
       this.hud.nextRoundBtn?.addEventListener('click', this._onNextRoundClick);
+      for (let i = 0; i < this._onLevelTabClicks.length; i++) {
+        this._onLevelTabClicks[i].tab.addEventListener('click', this._onLevelTabClicks[i].handler);
+      }
       this._uiBound = true;
     }
 
@@ -453,6 +515,9 @@ export class Game {
       this.hud.closeStatsBtn?.removeEventListener('click', this._onCloseStatsClick);
       this.hud.exportCsvBtn?.removeEventListener('click', this._onExportCsvClick);
       this.hud.nextRoundBtn?.removeEventListener('click', this._onNextRoundClick);
+      for (let i = 0; i < this._onLevelTabClicks.length; i++) {
+        this._onLevelTabClicks[i].tab.removeEventListener('click', this._onLevelTabClicks[i].handler);
+      }
       this._uiBound = false;
     }
   }
@@ -583,7 +648,7 @@ export class Game {
     }
 
     const playerTile = this.grid.worldToGrid(this.player.x, this.player.y);
-    const goal = Constants.EXTRACTION_TILE;
+    const goal = this.extractionTile;
     if (playerTile.col === goal.col && playerTile.row === goal.row) {
       this._triggerRoundOver('ESCAPED', null);
     }
@@ -881,7 +946,7 @@ export class Game {
       return;
     }
 
-    const { col, row } = Constants.EXTRACTION_TILE;
+    const { col, row } = this.extractionTile;
     const ts = this.grid.tileSize;
     const x = col * ts;
     const y = row * ts;

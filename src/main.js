@@ -31,10 +31,11 @@ function bootstrap() {
     statsTotal: document.getElementById('stats-total'),
     statsBody: document.getElementById('stats-table-body'),
     exportCsvBtn: document.getElementById('btn-export-csv'),
-    closeStatsBtn: document.getElementById('btn-close-stats')
+    closeStatsBtn: document.getElementById('btn-close-stats'),
+    levelTabs: Array.from(document.querySelectorAll('.level-tab'))
   });
 
-  game.start('level1');
+  game.start(1);
 
   window.addEventListener('beforeunload', () => {
     game.destroy();
