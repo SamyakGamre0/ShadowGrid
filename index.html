@@ -55,7 +55,17 @@
           <span class="level-sep" aria-hidden="true">|</span>
           <button type="button" class="level-tab" data-level="3">[3] SITE CHARLIE</button>
         </div>
-        <span class="level-hint">Keys [1] [2] [3] to switch sector</span>
+        <div class="utility-btns">
+          <button id="hud-audit-btn" type="button" class="exp-btn btn-audit" title="Run Anti-Cheat AI Audit (U)">
+            [U] AI AUDIT
+          </button>
+          <button id="hud-audio-btn" type="button" class="exp-btn btn-audio" title="Mute/Unmute Audio (O)">
+            [O] AUDIO: ON
+          </button>
+          <button id="hud-help-btn" type="button" class="exp-btn" title="Field Manual & Controls (?)">
+            [?] HELP
+          </button>
+        </div>
       </nav>
 
       <div id="comms-banner" role="status" aria-live="polite">
@@ -80,10 +90,15 @@
           <div class="modal-card modal-round">
             <h2 id="round-over-title" class="modal-title">ROUND OVER</h2>
             <p id="round-over-meta" class="modal-meta">—</p>
-            <button id="btn-next-round" type="button" class="modal-btn modal-btn-primary">
-              [ NEXT ROUND ]
-            </button>
-            <span class="modal-subhint">Press SPACE or Click to Start Next Round</span>
+            <div class="round-actions">
+              <button id="btn-next-level" type="button" class="modal-btn modal-btn-export" style="display: none;">
+                [N] ADVANCE TO NEXT LEVEL
+              </button>
+              <button id="btn-next-round" type="button" class="modal-btn modal-btn-primary">
+                [ NEXT ROUND ]
+              </button>
+            </div>
+            <span id="round-over-subhint" class="modal-subhint">Press SPACE or Click to Start Next Round</span>
           </div>
         </div>
 
@@ -109,6 +124,86 @@
               </button>
               <button id="btn-close-stats" type="button" class="modal-btn">
                 CLOSE [T / ESC]
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="audit-modal" class="tactical-modal" role="dialog" aria-modal="true" aria-labelledby="audit-title">
+          <div class="modal-card modal-audit">
+            <div class="stats-header">
+              <h2 id="audit-title" class="modal-title">SHADOWGRID ARCHITECTURAL COMPLIANCE AUDIT</h2>
+              <span class="stats-total">NO-CHEATING AI VERIFICATION</span>
+            </div>
+            <table class="stats-table audit-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Assertion</th>
+                  <th>Time</th>
+                  <th>Result</th>
+                </tr>
+              </thead>
+              <tbody id="audit-table-body"></tbody>
+            </table>
+            <div id="audit-verdict" class="audit-verdict is-pass">
+              VERIFIED: GUARDS OPERATE EXCLUSIVELY ON INCOMPLETE SENSORY OBSERVATIONS
+            </div>
+            <div class="stats-actions">
+              <button id="btn-rerun-audit" type="button" class="modal-btn modal-btn-export">
+                [ RE-RUN AUDIT ]
+              </button>
+              <button id="btn-close-audit" type="button" class="modal-btn">
+                CLOSE [U / ESC]
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="help-modal" class="tactical-modal" role="dialog" aria-modal="true" aria-labelledby="help-title">
+          <div class="modal-card modal-help">
+            <div class="stats-header">
+              <h2 id="help-title" class="modal-title">FIELD MANUAL &amp; CONTROLS</h2>
+              <span class="stats-total">SHADOWGRID v1.0</span>
+            </div>
+            <div class="help-grid">
+              <div class="help-section">
+                <h3 class="help-heading">CONTROLS</h3>
+                <ul class="help-list">
+                  <li><kbd>WASD / Arrows</kbd> Move operator</li>
+                  <li><kbd>L-Click / Space</kbd> Throw distraction rock</li>
+                  <li><kbd>H</kbd> Toggle belief heatmap &amp; lines</li>
+                  <li><kbd>M</kbd> Toggle Smart / Simple AI mode</li>
+                  <li><kbd>1 / 2 / 3</kbd> Switch Site Alpha / Bravo / Charlie</li>
+                  <li><kbd>N</kbd> Advance level on victory</li>
+                  <li><kbd>T</kbd> Experiment telemetry &amp; CSV</li>
+                  <li><kbd>U</kbd> Run live Anti-Cheat AI audit</li>
+                  <li><kbd>O</kbd> Mute / unmute Web Audio SFX</li>
+                  <li><kbd>? / /</kbd> Toggle this field manual</li>
+                </ul>
+              </div>
+              <div class="help-section">
+                <h3 class="help-heading">GUARD AI STATES</h3>
+                <ul class="help-list">
+                  <li><span class="state-dot" style="background:#F59E0B"></span><strong>PATROL</strong> — Fixed waypoint loop</li>
+                  <li><span class="state-dot" style="background:#A855F7"></span><strong>SUSPICIOUS</strong> — Investigating noise / lost LOS</li>
+                  <li><span class="state-dot" style="background:#EF4444"></span><strong>CHASE</strong> — Direct active visual pursuit</li>
+                  <li><span class="state-dot" style="background:#2563EB"></span><strong>SEARCH</strong> — Sweeping assigned sector</li>
+                  <li><span class="state-dot" style="background:#06B6D4"></span><strong>RETURN</strong> — Returning to patrol route</li>
+                </ul>
+                <h3 class="help-heading" style="margin-top:10px;">HEATMAP RAMP</h3>
+                <div class="heatmap-bar" aria-label="Spectral Probability Scale"></div>
+                <div class="heatmap-labels">
+                  <span>0% (Cleared)</span>
+                  <span>Low</span>
+                  <span>High</span>
+                  <span>Peak</span>
+                </div>
+              </div>
+            </div>
+            <div class="stats-actions">
+              <button id="btn-close-help" type="button" class="modal-btn modal-btn-primary">
+                CLOSE [? / ESC]
               </button>
             </div>
           </div>

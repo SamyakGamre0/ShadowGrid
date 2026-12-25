@@ -64,6 +64,8 @@ export class Player {
     this._canvas = null;
     /** @type {((aim: { x: number, y: number }|null) => void)|null} */
     this._throwHandler = null;
+    /** @type {(() => void)|null} */
+    this._footstepListener = null;
 
     this._onKeyDown = this._handleKeyDown.bind(this);
     this._onKeyUp = this._handleKeyUp.bind(this);
@@ -96,6 +98,14 @@ export class Player {
    */
   setThrowHandler(handler) {
     this._throwHandler = typeof handler === 'function' ? handler : null;
+  }
+
+  /**
+   * Registers a callback invoked on every walking footstep (for synthesized SFX).
+   * @param {(() => void)|null} listener
+   */
+  setFootstepListener(listener) {
+    this._footstepListener = typeof listener === 'function' ? listener : null;
   }
 
   /**
@@ -285,6 +295,9 @@ export class Player {
         if (this.footstepTimer >= Constants.FOOTSTEP_INTERVAL) {
           if (soundSystem) {
             soundSystem.emit(this.x, this.y, Constants.FOOTSTEP_RADIUS, SOUND_TYPES.FOOTSTEP);
+          }
+          if (this._footstepListener) {
+            this._footstepListener();
           }
           this.footstepTimer -= Constants.FOOTSTEP_INTERVAL;
         }

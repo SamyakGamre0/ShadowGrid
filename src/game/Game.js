@@ -15,7 +15,9 @@ import { RadioSystem } from '../systems/Radio.js';
 import { BeliefMap } from '../ai/BeliefMap.js';
 import { Coordinator } from '../ai/Coordinator.js';
 import { ExperimentLogger } from '../systems/ExperimentLogger.js';
+import { AudioFX } from '../systems/AudioFX.js';
 import { Heatmap } from '../ui/Heatmap.js';
+import { runAntiCheatAudit } from '../tests/AntiCheatAudit.js';
 
 const FPS_SAMPLE_INTERVAL = 0.25; // Seconds between HUD FPS updates
 const AUDIO_ALERT_DURATION = 2.2; // Seconds to flash "ALERT: G# heard noise!"
@@ -87,7 +89,19 @@ export class Game {
       statsBody: hudElements.statsBody ?? null,
       exportCsvBtn: hudElements.exportCsvBtn ?? null,
       closeStatsBtn: hudElements.closeStatsBtn ?? null,
-      levelTabs: Array.isArray(hudElements.levelTabs) ? hudElements.levelTabs : []
+      levelTabs: Array.isArray(hudElements.levelTabs) ? hudElements.levelTabs : [],
+      auditBtn: hudElements.auditBtn ?? null,
+      audioBtn: hudElements.audioBtn ?? null,
+      helpBtn: hudElements.helpBtn ?? null,
+      nextLevelBtn: hudElements.nextLevelBtn ?? null,
+      roundSubhint: hudElements.roundSubhint ?? null,
+      auditModal: hudElements.auditModal ?? null,
+      auditBody: hudElements.auditBody ?? null,
+      auditVerdict: hudElements.auditVerdict ?? null,
+      closeAuditBtn: hudElements.closeAuditBtn ?? null,
+      rerunAuditBtn: hudElements.rerunAuditBtn ?? null,
+      helpModal: hudElements.helpModal ?? null,
+      closeHelpBtn: hudElements.closeHelpBtn ?? null
     };
 
     this.levelManager = new LevelManager();
@@ -96,6 +110,7 @@ export class Game {
     this.radioSystem = new RadioSystem();
     this.coordinator = new Coordinator();
     this.experimentLogger = new ExperimentLogger();
+    this.audioFX = new AudioFX();
     /** @type {BeliefMap|null} */
     this.beliefMap = null;
     this.heatmap = new Heatmap();
@@ -117,6 +132,9 @@ export class Game {
     /** @type {string|null} */
     this.caughtByGuardId = null;
     this.statsModalOpen = false;
+    this.auditModalOpen = false;
+    this.helpModalOpen = false;
+    this._lastAuditResult = null;
 
     this._running = false;
     this._rafId = null;
@@ -154,17 +172,26 @@ export class Game {
     this._lastCoordKey = '';
     this._lastModeKey = '';
     this._lastRoundKey = '';
+    this._lastAudioKey = '';
 
     this._tick = this._tick.bind(this);
     this._onKeyDown = this._handleKeyDown.bind(this);
+    this._onFirstGesture = () => this.audioFX.unlock();
     this._onModeClick = () => this.toggleAIMode();
     this._onStatsClick = () => this.toggleStatsModal();
     this._onCloseStatsClick = () => this.toggleStatsModal(false);
+    this._onAuditClick = () => this.toggleAuditModal();
+    this._onCloseAuditClick = () => this.toggleAuditModal(false);
+    this._onRerunAuditClick = () => this._runAndRenderAudit();
+    this._onHelpClick = () => this.toggleHelpModal();
+    this._onCloseHelpClick = () => this.toggleHelpModal(false);
+    this._onAudioClick = () => this.toggleMute();
     this._onExportCsvClick = () => {
       this.experimentLogger.exportCSV();
       this._showToast('EXPORTED: shadowgrid_experiment_data.csv');
     };
     this._onNextRoundClick = () => this.nextRound();
+    this._onNextLevelClick = () => this.advanceToNextLevel();
     this._onLevelTabClicks = this.hud.levelTabs.map((tab) => {
       const idx = Number(tab.dataset.level);
       return { tab, handler: () => this.switchLevel(idx) };
@@ -172,6 +199,80 @@ export class Game {
     this._keysBound = false;
     this._uiBound = false;
     this.player.setThrowHandler((aim) => this._handleRockThrow(aim));
+    this.player.setFootstepListener(() => this.audioFX.playFootstep());
+  }
+
+  /**
+   * Advances to the next facility level (1 -> 2 -> 3 -> 1).
+   */
+  advanceToNextLevel() {
+    this.currentLevelIndex = (this.currentLevelIndex % 3) + 1;
+    this.roundNumber += 1;
+    this.switchLevel(this.currentLevelIndex);
+  }
+
+  /**
+   * Toggles global Web Audio SFX mute state.
+   * @returns {boolean} New muted state
+   */
+  toggleMute() {
+    const muted = this.audioFX.toggleMute();
+    this._updateHudAudio();
+    this._showToast(muted ? 'AUDIO: MUTED' : 'AUDIO: ENABLED');
+    return muted;
+  }
+
+  /**
+   * Executes the 5-test Anti-Cheat Audit suite against live game instances.
+   * @private
+   */
+  _runAndRenderAudit() {
+    this._lastAuditResult = runAntiCheatAudit({
+      guards: this.guards,
+      beliefMap: this.beliefMap,
+      coordinator: this.coordinator,
+      player: this.player,
+      grid: this.grid
+    });
+    this._updateAuditModal();
+  }
+
+  /**
+   * Toggles the in-browser Anti-Cheat Audit modal, running tests fresh on open.
+   * @param {boolean} [forceState]
+   * @returns {boolean}
+   */
+  toggleAuditModal(forceState) {
+    this.auditModalOpen = typeof forceState === 'boolean' ? forceState : !this.auditModalOpen;
+    if (this.auditModalOpen) {
+      this.statsModalOpen = false;
+      this.helpModalOpen = false;
+      this.player.keys.clear();
+      this._runAndRenderAudit();
+      this._updateStatsModal();
+      this._updateHelpModal();
+    } else {
+      this._updateAuditModal();
+    }
+    return this.auditModalOpen;
+  }
+
+  /**
+   * Toggles the interactive Controls & Field Manual modal.
+   * @param {boolean} [forceState]
+   * @returns {boolean}
+   */
+  toggleHelpModal(forceState) {
+    this.helpModalOpen = typeof forceState === 'boolean' ? forceState : !this.helpModalOpen;
+    if (this.helpModalOpen) {
+      this.statsModalOpen = false;
+      this.auditModalOpen = false;
+      this.player.keys.clear();
+      this._updateStatsModal();
+      this._updateAuditModal();
+    }
+    this._updateHelpModal();
+    return this.helpModalOpen;
   }
 
   /**
@@ -184,6 +285,8 @@ export class Game {
     }
 
     this.statsModalOpen = false;
+    this.auditModalOpen = false;
+    this.helpModalOpen = false;
     this.loadLevel(levelIndex);
     this._showToast(`LOADED: ${this.level?.name ?? `LEVEL ${levelIndex}`}`);
   }
@@ -257,6 +360,7 @@ export class Game {
     this._lastCoordKey = '';
     this._lastModeKey = '';
     this._lastRoundKey = '';
+    this._lastAudioKey = '';
   }
 
   /**
@@ -275,8 +379,11 @@ export class Game {
     this._updateHudMode();
     this._updateHudRound();
     this._updateHudLevelTabs();
+    this._updateHudAudio();
     this._updateRoundModal();
     this._updateStatsModal();
+    this._updateAuditModal();
+    this._updateHelpModal();
   }
 
   /**
@@ -351,14 +458,18 @@ export class Game {
   toggleStatsModal(forceState) {
     this.statsModalOpen = typeof forceState === 'boolean' ? forceState : !this.statsModalOpen;
     if (this.statsModalOpen) {
+      this.auditModalOpen = false;
+      this.helpModalOpen = false;
       this.player.keys.clear();
+      this._updateAuditModal();
+      this._updateHelpModal();
     }
     this._updateStatsModal();
     return this.statsModalOpen;
   }
 
   /**
-   * Ends the current round, logs telemetry, and displays the Round Over dialog.
+   * Ends the current round, logs telemetry, plays SFX, and displays the Round Over dialog.
    * @param {'CAUGHT'|'ESCAPED'} outcome
    * @param {string|null} guardId
    * @private
@@ -374,6 +485,12 @@ export class Game {
     this.player.keys.clear();
     this.player.vx = 0;
     this.player.vy = 0;
+
+    if (outcome === 'ESCAPED') {
+      this.audioFX.playVictory();
+    } else {
+      this.audioFX.playCaughtBuzzer();
+    }
 
     this._lastRoundEntry = this.experimentLogger.endRound(outcome, this.currentAIMode);
     this._updateRoundModal();
@@ -400,6 +517,8 @@ export class Game {
    * @private
    */
   _handleKeyDown(event) {
+    this.audioFX.unlock();
+
     if (event.repeat) {
       return;
     }
@@ -416,13 +535,31 @@ export class Game {
       return;
     }
 
+    if (event.code === 'KeyO') {
+      this.toggleMute();
+      return;
+    }
+
+    if (event.code === 'KeyU') {
+      this.toggleAuditModal();
+      return;
+    }
+
+    if (event.code === 'Slash' || event.key === '?') {
+      event.preventDefault();
+      this.toggleHelpModal();
+      return;
+    }
+
     if (event.code === 'KeyT') {
       this.toggleStatsModal();
       return;
     }
 
-    if (event.code === 'Escape' && this.statsModalOpen) {
-      this.toggleStatsModal(false);
+    if (event.code === 'Escape') {
+      if (this.statsModalOpen) this.toggleStatsModal(false);
+      if (this.auditModalOpen) this.toggleAuditModal(false);
+      if (this.helpModalOpen) this.toggleHelpModal(false);
       return;
     }
 
@@ -441,7 +578,15 @@ export class Game {
       return;
     }
 
-    if (event.code === 'Space' && this.roundOver && !this.statsModalOpen) {
+    const overlayOpen = this.statsModalOpen || this.auditModalOpen || this.helpModalOpen;
+
+    if (event.code === 'KeyN' && this.roundOver && this.roundOutcome === 'ESCAPED' && !overlayOpen) {
+      event.preventDefault();
+      this.advanceToNextLevel();
+      return;
+    }
+
+    if (event.code === 'Space' && this.roundOver && !overlayOpen) {
       event.preventDefault();
       this.nextRound();
     }
@@ -463,6 +608,7 @@ export class Game {
     this.player.bindEvents(this.canvas);
     if (!this._keysBound && typeof window !== 'undefined') {
       window.addEventListener('keydown', this._onKeyDown);
+      window.addEventListener('mousedown', this._onFirstGesture, { once: true });
       this._keysBound = true;
     }
 
@@ -470,8 +616,15 @@ export class Game {
       this.hud.modeBtn?.addEventListener('click', this._onModeClick);
       this.hud.statsBtn?.addEventListener('click', this._onStatsClick);
       this.hud.closeStatsBtn?.addEventListener('click', this._onCloseStatsClick);
+      this.hud.auditBtn?.addEventListener('click', this._onAuditClick);
+      this.hud.closeAuditBtn?.addEventListener('click', this._onCloseAuditClick);
+      this.hud.rerunAuditBtn?.addEventListener('click', this._onRerunAuditClick);
+      this.hud.helpBtn?.addEventListener('click', this._onHelpClick);
+      this.hud.closeHelpBtn?.addEventListener('click', this._onCloseHelpClick);
+      this.hud.audioBtn?.addEventListener('click', this._onAudioClick);
       this.hud.exportCsvBtn?.addEventListener('click', this._onExportCsvClick);
       this.hud.nextRoundBtn?.addEventListener('click', this._onNextRoundClick);
+      this.hud.nextLevelBtn?.addEventListener('click', this._onNextLevelClick);
       for (let i = 0; i < this._onLevelTabClicks.length; i++) {
         this._onLevelTabClicks[i].tab.addEventListener('click', this._onLevelTabClicks[i].handler);
       }
@@ -507,14 +660,22 @@ export class Game {
     this.player.destroy();
     if (this._keysBound && typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._onKeyDown);
+      window.removeEventListener('mousedown', this._onFirstGesture);
       this._keysBound = false;
     }
     if (this._uiBound) {
       this.hud.modeBtn?.removeEventListener('click', this._onModeClick);
       this.hud.statsBtn?.removeEventListener('click', this._onStatsClick);
       this.hud.closeStatsBtn?.removeEventListener('click', this._onCloseStatsClick);
+      this.hud.auditBtn?.removeEventListener('click', this._onAuditClick);
+      this.hud.closeAuditBtn?.removeEventListener('click', this._onCloseAuditClick);
+      this.hud.rerunAuditBtn?.removeEventListener('click', this._onRerunAuditClick);
+      this.hud.helpBtn?.removeEventListener('click', this._onHelpClick);
+      this.hud.closeHelpBtn?.removeEventListener('click', this._onCloseHelpClick);
+      this.hud.audioBtn?.removeEventListener('click', this._onAudioClick);
       this.hud.exportCsvBtn?.removeEventListener('click', this._onExportCsvClick);
       this.hud.nextRoundBtn?.removeEventListener('click', this._onNextRoundClick);
+      this.hud.nextLevelBtn?.removeEventListener('click', this._onNextLevelClick);
       for (let i = 0; i < this._onLevelTabClicks.length; i++) {
         this._onLevelTabClicks[i].tab.removeEventListener('click', this._onLevelTabClicks[i].handler);
       }
@@ -539,7 +700,8 @@ export class Game {
     const rawDt = Math.max(0, (timestamp - this._lastTimestamp) / 1000);
     this._lastTimestamp = timestamp;
     const dt = Math.min(rawDt, Constants.MAX_DT);
-    const isPaused = this.roundOver || this.statsModalOpen;
+    const isPaused =
+      this.roundOver || this.statsModalOpen || this.auditModalOpen || this.helpModalOpen;
     const isSmart = this.currentAIMode === AI_MODES.SMART;
 
     if (!isPaused) {
@@ -660,7 +822,7 @@ export class Game {
    * @private
    */
   _handleRockThrow(aim) {
-    if (!this.grid || this.roundOver || this.statsModalOpen) {
+    if (!this.grid || this.roundOver || this.statsModalOpen || this.auditModalOpen || this.helpModalOpen) {
       return;
     }
 
@@ -669,6 +831,7 @@ export class Game {
       return;
     }
 
+    this.audioFX.playRockThrow();
     this.experimentLogger.recordRockUsed();
 
     const dist = Math.hypot(
@@ -722,6 +885,7 @@ export class Game {
             Constants.ROCK_IMPACT_RADIUS,
             SOUND_TYPES.ROCK
           );
+          this.audioFX.playRockImpact();
         }
       } else {
         p.bounceTimer -= dt;
@@ -778,6 +942,7 @@ export class Game {
       );
 
       if (visible) {
+        const wasChasing = guard.state === GUARD_STATES.CHASE;
         if (isSmart) {
           this.coordinator.releaseAssignment(guard.id);
         }
@@ -790,6 +955,9 @@ export class Game {
           this.grid,
           isSmart ? this.radioSystem : null
         );
+        if (!wasChasing && guard.state === GUARD_STATES.CHASE) {
+          this.audioFX.playAlertStinger();
+        }
       } else {
         if (guard.state === GUARD_STATES.CHASE) {
           guard.loseVisualContact(this.grid);
@@ -841,6 +1009,9 @@ export class Game {
     }
 
     // Distribute sanitized radio alerts to neighboring guards within RADIO_MAX_RANGE
+    if (outgoingMessages.length > 0) {
+      this.audioFX.playRadioChirp();
+    }
     for (let i = 0; i < outgoingMessages.length; i++) {
       const { sender, message } = outgoingMessages[i];
       const tile = this.grid.worldToGrid(message.location.x, message.location.y);
@@ -1386,10 +1557,13 @@ export class Game {
     }
 
     if (this.hud.roundTitle) {
-      this.hud.roundTitle.textContent =
-        this.roundOutcome === 'CAUGHT'
-          ? `ELIMINATED / CAUGHT by [${this.caughtByGuardId ?? 'GUARD'}]`
-          : 'MISSION SUCCESSFUL / EXTRACTION CONFIRMED';
+      if (this.roundOutcome === 'CAUGHT') {
+        this.hud.roundTitle.textContent = `ELIMINATED / CAUGHT by [${this.caughtByGuardId ?? 'GUARD'}]`;
+      } else if (this.currentLevelIndex >= 3) {
+        this.hud.roundTitle.textContent = 'MISSION SUCCESSFUL / ALL SITES INFILTRATED!';
+      } else {
+        this.hud.roundTitle.textContent = 'MISSION SUCCESSFUL / EXTRACTION CONFIRMED';
+      }
     }
 
     if (this.hud.roundMeta) {
@@ -1400,6 +1574,100 @@ export class Game {
       } else {
         this.hud.roundMeta.textContent = `Round #${this.roundNumber} · Mode: ${this.currentAIMode} AI`;
       }
+    }
+
+    if (this.hud.nextLevelBtn) {
+      const escaped = this.roundOutcome === 'ESCAPED';
+      this.hud.nextLevelBtn.style.display = escaped ? 'inline-block' : 'none';
+      this.hud.nextLevelBtn.textContent =
+        this.currentLevelIndex >= 3
+          ? '[N] LOOP TO SITE ALPHA'
+          : '[N] ADVANCE TO NEXT LEVEL';
+    }
+
+    if (this.hud.nextRoundBtn) {
+      this.hud.nextRoundBtn.textContent =
+        this.roundOutcome === 'ESCAPED' ? '[SPACE] REPLAY LEVEL' : '[ NEXT ROUND ]';
+    }
+
+    if (this.hud.roundSubhint) {
+      if (this.roundOutcome === 'CAUGHT') {
+        this.hud.roundSubhint.textContent = 'Press SPACE or Click to Replay Current Level';
+      } else if (this.currentLevelIndex >= 3) {
+        this.hud.roundSubhint.textContent =
+          'ALL SITES INFILTRATED! PRESS [N] TO LOOP TO SITE ALPHA · [SPACE] TO REPLAY';
+      } else {
+        this.hud.roundSubhint.textContent =
+          'PRESS [N] OR CLICK TO ADVANCE TO NEXT LEVEL · PRESS [SPACE] TO REPLAY';
+      }
+    }
+  }
+
+  /**
+   * Updates the global audio mute button label.
+   * @private
+   */
+  _updateHudAudio() {
+    if (!this.hud.audioBtn) {
+      return;
+    }
+
+    const muted = this.audioFX.muted;
+    const text = muted ? '[O] AUDIO: MUTED' : '[O] AUDIO: ON';
+    if (text !== this._lastAudioKey) {
+      this.hud.audioBtn.textContent = text;
+      this.hud.audioBtn.classList.toggle('is-muted', muted);
+      this._lastAudioKey = text;
+    }
+  }
+
+  /**
+   * Synchronizes the Anti-Cheat Architectural Compliance Audit modal.
+   * @private
+   */
+  _updateAuditModal() {
+    const modal = this.hud.auditModal;
+    if (!modal) {
+      return;
+    }
+
+    modal.classList.toggle('is-visible', this.auditModalOpen);
+    if (!this.auditModalOpen || !this._lastAuditResult) {
+      return;
+    }
+
+    const { allPassed, results, verdict } = this._lastAuditResult;
+    if (this.hud.auditBody) {
+      this.hud.auditBody.innerHTML = results
+        .map(
+          (r) => `
+          <tr>
+            <td class="audit-id">${r.id}</td>
+            <td>
+              <div class="audit-name">${r.name}</div>
+              <div class="audit-detail">${r.detail}</div>
+            </td>
+            <td class="audit-ms">${r.durationMs.toFixed(2)} ms</td>
+            <td><span class="audit-badge ${r.passed ? 'is-pass' : 'is-fail'}">[${r.passed ? 'PASS' : 'FAIL'}]</span></td>
+          </tr>`
+        )
+        .join('');
+    }
+
+    if (this.hud.auditVerdict) {
+      this.hud.auditVerdict.textContent = verdict;
+      this.hud.auditVerdict.classList.toggle('is-pass', allPassed);
+      this.hud.auditVerdict.classList.toggle('is-fail', !allPassed);
+    }
+  }
+
+  /**
+   * Synchronizes the interactive Help / Field Manual modal.
+   * @private
+   */
+  _updateHelpModal() {
+    if (this.hud.helpModal) {
+      this.hud.helpModal.classList.toggle('is-visible', this.helpModalOpen);
     }
   }
 

@@ -32,7 +32,19 @@ function bootstrap() {
     statsBody: document.getElementById('stats-table-body'),
     exportCsvBtn: document.getElementById('btn-export-csv'),
     closeStatsBtn: document.getElementById('btn-close-stats'),
-    levelTabs: Array.from(document.querySelectorAll('.level-tab'))
+    levelTabs: Array.from(document.querySelectorAll('.level-tab')),
+    auditBtn: document.getElementById('hud-audit-btn'),
+    audioBtn: document.getElementById('hud-audio-btn'),
+    helpBtn: document.getElementById('hud-help-btn'),
+    nextLevelBtn: document.getElementById('btn-next-level'),
+    roundSubhint: document.getElementById('round-over-subhint'),
+    auditModal: document.getElementById('audit-modal'),
+    auditBody: document.getElementById('audit-table-body'),
+    auditVerdict: document.getElementById('audit-verdict'),
+    closeAuditBtn: document.getElementById('btn-close-audit'),
+    rerunAuditBtn: document.getElementById('btn-rerun-audit'),
+    helpModal: document.getElementById('help-modal'),
+    closeHelpBtn: document.getElementById('btn-close-help')
   });
 
   game.start(1);
