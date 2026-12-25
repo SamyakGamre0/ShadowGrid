@@ -7,7 +7,7 @@ export default defineConfig({
     open: false
   },
   build: {
-    outDir: 'dist',
+    outDir: 'docs',
     assetsDir: 'assets',
     sourcemap: false,
     target: 'es2022'
