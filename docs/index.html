@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+    <title>ShadowGrid — Tactical Stealth AI Lab</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%23080B10'/%3E%3Crect x='2' y='2' width='28' height='28' rx='3' fill='%230B0F19' stroke='%230EA5E9' stroke-width='2'/%3E%3Cpath d='M16 4v24M4 16h24' stroke='%23161F30' stroke-width='1.5'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%2338BDF8' stroke='%23FFFFFF' stroke-width='1.5'/%3E%3Ccircle cx='16' cy='16' r='2' fill='%23080B10'/%3E%3C/svg%3E"
+    />
+    <script type="module" crossorigin src="./assets/index-bNhgaWZu.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-H8avSTKz.css">
+  </head>
+  <body>
+    <main id="game-container" aria-label="ShadowGrid Tactical Viewport">
+      <header id="hud">
+        <div class="hud-group hud-left">
+          <span class="hud-brand">SHADOWGRID</span>
+          <span class="hud-divider" aria-hidden="true">|</span>
+          <span class="hud-item">
+            <span class="hud-label">SITE</span>
+            <span id="hud-level" class="hud-value">—</span>
+          </span>
+        </div>
+
+        <div class="hud-group hud-center">
+          <span id="hud-status" class="hud-status is-hidden">STATUS: HIDDEN</span>
+          <span class="hud-item">
+            <span class="hud-label">POS</span>
+            <span id="hud-coords" class="hud-value hud-coords">[0, 0]</span>
+          </span>
+          <span class="hud-item">
+            <span class="hud-label">FPS</span>
+            <span id="hud-fps" class="hud-value hud-fps">--</span>
+          </span>
+        </div>
+
+        <div class="hud-group hud-right">
+          <span class="hud-item">
+            <span class="hud-label">ROCKS</span>
+            <span id="hud-rocks" class="hud-value hud-rocks">[o][o][o]</span>
+          </span>
+          <span id="hud-alert" class="hud-alert">AUDIO: QUIET</span>
+        </div>
+      </header>
+
+      <nav id="level-bar" aria-label="Level Selector">
+        <div class="level-tabs">
+          <button type="button" class="level-tab is-active" data-level="1">[1] SITE ALPHA</button>
+          <span class="level-sep" aria-hidden="true">|</span>
+          <button type="button" class="level-tab" data-level="2">[2] SITE BRAVO</button>
+          <span class="level-sep" aria-hidden="true">|</span>
+          <button type="button" class="level-tab" data-level="3">[3] SITE CHARLIE</button>
+        </div>
+        <div class="utility-btns">
+          <button id="hud-snap-btn" type="button" class="exp-btn btn-snap" title="Capture Screenshot PNG (P)">
+            [P] SNAP
+          </button>
+          <button id="hud-audit-btn" type="button" class="exp-btn btn-audit" title="Run Anti-Cheat AI Audit (U)">
+            [U] AI AUDIT
+          </button>
+          <button id="hud-audio-btn" type="button" class="exp-btn btn-audio" title="Mute/Unmute Audio (O)">
+            [O] AUDIO: ON
+          </button>
+          <button id="hud-help-btn" type="button" class="exp-btn" title="Field Manual & Controls (?)">
+            [?] HELP
+          </button>
+        </div>
+      </nav>
+
+      <div id="comms-banner" role="status" aria-live="polite">
+        <span class="comms-dot" aria-hidden="true"></span>
+        <span id="hud-comms" class="hud-comms">COMMS: CHANNEL CLEAR [142.85 MHz]</span>
+        <div class="exp-controls">
+          <button id="hud-mode" type="button" class="exp-btn is-smart" title="Toggle AI Mode (M)">
+            [M] AI MODE: SMART (ADVANCED)
+          </button>
+          <span id="hud-round" class="hud-round">ROUND: #1</span>
+          <button id="hud-stats-btn" type="button" class="exp-btn" title="Toggle Experiment Stats (T)">
+            STATS: [T]
+          </button>
+        </div>
+      </div>
+
+      <div id="canvas-frame">
+        <canvas id="gameCanvas" width="896" height="640"></canvas>
+        <div id="hud-toast" class="hud-toast" role="status" aria-live="polite"></div>
+
+        <div id="round-over-modal" class="tactical-modal" role="dialog" aria-modal="true" aria-labelledby="round-over-title">
+          <div class="modal-card modal-round">
+            <h2 id="round-over-title" class="modal-title">ROUND OVER</h2>
+            <p id="round-over-meta" class="modal-meta">—</p>
+            <div class="round-actions">
+              <button id="btn-next-level" type="button" class="modal-btn modal-btn-export" style="display: none;">
+                [N] ADVANCE TO NEXT LEVEL
+              </button>
+              <button id="btn-next-round" type="button" class="modal-btn modal-btn-primary">
+                [ NEXT ROUND ]
+              </button>
+            </div>
+            <span id="round-over-subhint" class="modal-subhint">Press SPACE or Click to Start Next Round</span>
+          </div>
+        </div>
+
+        <div id="stats-modal" class="tactical-modal" role="dialog" aria-modal="true" aria-labelledby="stats-title">
+          <div class="modal-card modal-stats">
+            <div class="stats-header">
+              <h2 id="stats-title" class="modal-title">EXPERIMENT TELEMETRY LAB</h2>
+              <span id="stats-total" class="stats-total">TOTAL ROUNDS PLAYED: 0</span>
+            </div>
+            <table class="stats-table">
+              <thead>
+                <tr>
+                  <th>Metric</th>
+                  <th class="col-simple">Simple AI (Naive)</th>
+                  <th class="col-smart">Smart AI (Bayesian)</th>
+                </tr>
+              </thead>
+              <tbody id="stats-table-body"></tbody>
+            </table>
+            <div class="stats-actions">
+              <button id="btn-export-csv" type="button" class="modal-btn modal-btn-export">
+                [ EXPORT EXPERIMENT CSV ]
+              </button>
+              <button id="btn-close-stats" type="button" class="modal-btn">
+                CLOSE [T / ESC]
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="audit-modal" class="tactical-modal" role="dialog" aria-modal="true" aria-labelledby="audit-title">
+          <div class="modal-card modal-audit">
+            <div class="stats-header">
+              <h2 id="audit-title" class="modal-title">SHADOWGRID ARCHITECTURAL COMPLIANCE AUDIT</h2>
+              <span class="stats-total">NO-CHEATING AI VERIFICATION</span>
+            </div>
+            <table class="stats-table audit-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Assertion</th>
+                  <th>Time</th>
+                  <th>Result</th>
+                </tr>
+              </thead>
+              <tbody id="audit-table-body"></tbody>
+            </table>
+            <div id="audit-verdict" class="audit-verdict is-pass">
+              VERIFIED: GUARDS OPERATE EXCLUSIVELY ON INCOMPLETE SENSORY OBSERVATIONS
+            </div>
+            <div class="stats-actions">
+              <button id="btn-rerun-audit" type="button" class="modal-btn modal-btn-export">
+                [ RE-RUN AUDIT ]
+              </button>
+              <button id="btn-close-audit" type="button" class="modal-btn">
+                CLOSE [U / ESC]
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="help-modal" class="tactical-modal" role="dialog" aria-modal="true" aria-labelledby="help-title">
+          <div class="modal-card modal-help">
+            <div class="stats-header">
+              <h2 id="help-title" class="modal-title">FIELD MANUAL &amp; CONTROLS</h2>
+              <span class="stats-total">SHADOWGRID v1.0</span>
+            </div>
+            <div class="help-grid">
+              <div class="help-section">
+                <h3 class="help-heading">CONTROLS</h3>
+                <ul class="help-list">
+                  <li><kbd>WASD / Arrows</kbd> Move operator</li>
+                  <li><kbd>L-Click / Space</kbd> Throw distraction rock</li>
+                  <li><kbd>H</kbd> Toggle belief heatmap &amp; lines</li>
+                  <li><kbd>M</kbd> Toggle Smart / Simple AI mode</li>
+                  <li><kbd>1 / 2 / 3</kbd> Switch Site Alpha / Bravo / Charlie</li>
+                  <li><kbd>N</kbd> Advance level on victory</li>
+                  <li><kbd>T</kbd> Experiment telemetry &amp; CSV</li>
+                  <li><kbd>U</kbd> Run live Anti-Cheat AI audit</li>
+                  <li><kbd>P</kbd> Save PNG canvas screenshot</li>
+                  <li><kbd>O</kbd> Mute / unmute Web Audio SFX</li>
+                  <li><kbd>? / /</kbd> Toggle this field manual</li>
+                </ul>
+              </div>
+              <div class="help-section">
+                <h3 class="help-heading">GUARD AI STATES</h3>
+                <ul class="help-list">
+                  <li><span class="state-dot" style="background:#F59E0B"></span><strong>PATROL</strong> — Fixed waypoint loop</li>
+                  <li><span class="state-dot" style="background:#A855F7"></span><strong>SUSPICIOUS</strong> — Investigating noise / lost LOS</li>
+                  <li><span class="state-dot" style="background:#EF4444"></span><strong>CHASE</strong> — Direct active visual pursuit</li>
+                  <li><span class="state-dot" style="background:#2563EB"></span><strong>SEARCH</strong> — Sweeping assigned sector</li>
+                  <li><span class="state-dot" style="background:#06B6D4"></span><strong>RETURN</strong> — Returning to patrol route</li>
+                </ul>
+                <h3 class="help-heading" style="margin-top:10px;">HEATMAP RAMP</h3>
+                <div class="heatmap-bar" aria-label="Spectral Probability Scale"></div>
+                <div class="heatmap-labels">
+                  <span>0% (Cleared)</span>
+                  <span>Low</span>
+                  <span>High</span>
+                  <span>Peak</span>
+                </div>
+              </div>
+            </div>
+            <div class="stats-actions">
+              <button id="btn-close-help" type="button" class="modal-btn modal-btn-primary">
+                CLOSE [? / ESC]
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer id="guard-monitor" aria-label="Guard State Monitor">
+        <div class="monitor-left">
+          <span class="monitor-label">AI UNITS</span>
+          <div id="hud-guards" class="hud-guards">—</div>
+        </div>
+        <span class="hud-hint">[WASD]: Move &middot; [CLICK/SPACE]: Rock &middot; [H]: Heatmap &middot; [M]: Mode &middot; [T]: Stats</span>
+      </footer>
+
+      <div id="belief-telemetry" aria-label="Belief Map Telemetry">
+        <div class="telemetry-metrics">
+          <span id="hud-heatmap" class="telemetry-toggle">[H] HEATMAP: OFF</span>
+          <span id="hud-peak" class="telemetry-peak">PEAK BELIEF: N/A</span>
+          <span id="hud-entropy" class="telemetry-entropy">ENTROPY: —</span>
+        </div>
+        <span class="telemetry-note">Guards reason over probability diffusion &amp; negative visual coverage</span>
+      </div>
+
+      <div id="coordination-monitor" aria-label="Tactical Coordination Monitor">
+        <span id="hud-coord" class="hud-coord">COORDINATION: PATROL DISPERSAL (STANDBY)</span>
+      </div>
+    </main>
+
+  </body>
+</html>
