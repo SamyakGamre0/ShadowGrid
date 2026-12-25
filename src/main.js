@@ -44,7 +44,8 @@ function bootstrap() {
     closeAuditBtn: document.getElementById('btn-close-audit'),
     rerunAuditBtn: document.getElementById('btn-rerun-audit'),
     helpModal: document.getElementById('help-modal'),
-    closeHelpBtn: document.getElementById('btn-close-help')
+    closeHelpBtn: document.getElementById('btn-close-help'),
+    snapBtn: document.getElementById('hud-snap-btn')
   });
 
   game.start(1);

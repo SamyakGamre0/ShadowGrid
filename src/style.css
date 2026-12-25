@@ -252,6 +252,12 @@ body {
   gap: 6px;
 }
 
+.exp-btn.btn-snap {
+  color: #FDE047;
+  border-color: rgba(250, 204, 21, 0.45);
+  background-color: rgba(250, 204, 21, 0.08);
+}
+
 .exp-btn.btn-audit {
   color: #22D3EE;
   border-color: rgba(34, 211, 238, 0.5);

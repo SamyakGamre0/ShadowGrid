@@ -101,7 +101,8 @@ export class Game {
       closeAuditBtn: hudElements.closeAuditBtn ?? null,
       rerunAuditBtn: hudElements.rerunAuditBtn ?? null,
       helpModal: hudElements.helpModal ?? null,
-      closeHelpBtn: hudElements.closeHelpBtn ?? null
+      closeHelpBtn: hudElements.closeHelpBtn ?? null,
+      snapBtn: hudElements.snapBtn ?? null
     };
 
     this.levelManager = new LevelManager();
@@ -186,6 +187,7 @@ export class Game {
     this._onHelpClick = () => this.toggleHelpModal();
     this._onCloseHelpClick = () => this.toggleHelpModal(false);
     this._onAudioClick = () => this.toggleMute();
+    this._onSnapClick = () => this.captureScreenshot();
     this._onExportCsvClick = () => {
       this.experimentLogger.exportCSV();
       this._showToast('EXPORTED: shadowgrid_experiment_data.csv');
@@ -209,6 +211,30 @@ export class Game {
     this.currentLevelIndex = (this.currentLevelIndex % 3) + 1;
     this.roundNumber += 1;
     this.switchLevel(this.currentLevelIndex);
+  }
+
+  /**
+   * Captures the current canvas frame (including active overlays/heatmaps) as a PNG download.
+   * @returns {string} The generated PNG filename
+   */
+  captureScreenshot() {
+    const levelTag = this.level?.id ?? `level${this.currentLevelIndex}`;
+    const modeTag = this.currentAIMode.toLowerCase();
+    const filename = `shadowgrid_screenshot_${levelTag}_${modeTag}_${Date.now()}.png`;
+
+    if (typeof document !== 'undefined' && typeof this.canvas.toDataURL === 'function') {
+      const dataUrl = this.canvas.toDataURL('image/png');
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.download = filename;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+
+    this._showToast('SCREENSHOT SAVED TO DOWNLOADS');
+    return filename;
   }
 
   /**
@@ -545,6 +571,11 @@ export class Game {
       return;
     }
 
+    if (event.code === 'KeyP') {
+      this.captureScreenshot();
+      return;
+    }
+
     if (event.code === 'Slash' || event.key === '?') {
       event.preventDefault();
       this.toggleHelpModal();
@@ -622,6 +653,7 @@ export class Game {
       this.hud.helpBtn?.addEventListener('click', this._onHelpClick);
       this.hud.closeHelpBtn?.addEventListener('click', this._onCloseHelpClick);
       this.hud.audioBtn?.addEventListener('click', this._onAudioClick);
+      this.hud.snapBtn?.addEventListener('click', this._onSnapClick);
       this.hud.exportCsvBtn?.addEventListener('click', this._onExportCsvClick);
       this.hud.nextRoundBtn?.addEventListener('click', this._onNextRoundClick);
       this.hud.nextLevelBtn?.addEventListener('click', this._onNextLevelClick);
@@ -673,6 +705,7 @@ export class Game {
       this.hud.helpBtn?.removeEventListener('click', this._onHelpClick);
       this.hud.closeHelpBtn?.removeEventListener('click', this._onCloseHelpClick);
       this.hud.audioBtn?.removeEventListener('click', this._onAudioClick);
+      this.hud.snapBtn?.removeEventListener('click', this._onSnapClick);
       this.hud.exportCsvBtn?.removeEventListener('click', this._onExportCsvClick);
       this.hud.nextRoundBtn?.removeEventListener('click', this._onNextRoundClick);
       this.hud.nextLevelBtn?.removeEventListener('click', this._onNextLevelClick);
